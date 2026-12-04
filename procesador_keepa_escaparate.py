@@ -1273,12 +1273,10 @@ def main():
         #    fue una queja de PSYCOPG2 al cambiar el modo de la sesion, no de Postgres al
         #    refrescar. Va DESPUES DEL COMMIT por el motivo bueno: no tener la transaccion
         #    de carga abierta durante los segundos que tarda.
-        # 🔴 KEEPA NO TIENE MATERIALIZADA PROPIA, Y AUN ASI SE ENGANCHA. Lo que pone al
-        #    dia esta llamada es la copia del TRACKEADOR: `v_trackeador_pantalla` bebe de
-        #    `keepa_escaparate` --precio, buy box, rank, competencia--, o sea que sin esto
-        #    su pestana ensena la foto de AYER hasta que corra su cron de las 19:45. Es
-        #    justo el caso que el gancho se saltaba cuando salia callado por la puerta de
-        #    "esta fuente no tiene copias".
+        # 🔴 Pone al dia `mv_keepa_asin_visto`, la copia propia de Keepa. La del
+        #    TRACKEADOR ya NO (4-dic-2026): con los cuatro CSV de cada manana eran cuatro
+        #    pasadas seguidas de 35-49 s; ahora la hace una sola tarea de la v2 despues
+        #    de Keepa. Ver la cabecera de refrescar_vistas en foto_comun.py.
         refrescar_vistas(con, 'keepa')
         print(f"\n✅ APLICADO en {ENTORNO}: {len(filas)} filas en keepa_escaparate "
               f"(tabla y vista listas, RLS activo sin políticas).")

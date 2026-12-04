@@ -229,6 +229,60 @@ eq('(6c) 🔴 con el DROP y la llamada VIEJA, archivar ABORTA', err is not None,
 eq('(6c) 🔴 … nombrando los 16 textos', all(t in (err or '') for t in TEXTOS), True)
 eq('(6c) 🔒 … y sin escribir nada', insert, '')
 
+print('\n== 7) 🔴 `=` DONDE NO HAY NULOS, PARA QUE EL HISTORICO USE SU INDICE (4-dic-2026) ==')
+# 🔬 Medido el 4-dic-2026 en produccion, EXPLAIN sin ANALYZE de la parte SELECT:
+#    keepa_escaparate con `IS NOT DISTINCT FROM` en las tres columnas: coste 14.362.264
+#    (Join Filter contra 205.888 filas del historico, por cada una de las 2.695 vivas);
+#    con `=` en asin y dominio: 14.186, Index Only Scan con Index Cond. listings_amazon:
+#    585.518 → 772. La nulabilidad de abajo es la de produccion (pg_attribute) ese dia.
+import re as _re  # noqa: E402
+
+
+def colnn(nombre, nullable):
+    return (nombre, 'text', nullable, None, '')
+
+
+def condicion(insert):
+    m = _re.search(r'WHERE NOT EXISTS \(SELECT 1 FROM \w+ AS h WHERE (.*)\);?$', insert, _re.S)
+    return m.group(1) if m else None
+
+
+# keepa: asin y dominio NOT NULL en las dos; fecha_foto admite nulos en las dos.
+KEEPA_V = [colnn('asin', False), colnn('dominio', False), colnn('fecha_foto', True),
+           colnn('rank', True)]
+r, err, insert, dichas = corre(KEEPA_V, KEEPA_V)
+eq('(7) keepa: no aborta', err, None)
+eq('(7) 🔴 keepa: `=` en asin y dominio, IS NOT DISTINCT FROM en fecha_foto',
+   condicion(insert),
+   'h.asin = v.asin AND h.dominio = v.dominio AND h.fecha_foto IS NOT DISTINCT FROM v.fecha_foto')
+
+# 🔒 La mitad que protege el resultado: si UNA de las dos tablas admite nulos en esa
+#    columna, no se cambia. Con `=`, dos nulos no casan y la foto se archivaria dos veces.
+hist_flojo = [colnn('asin', True), colnn('dominio', False), colnn('fecha_foto', True),
+              colnn('rank', True)]
+r, err, insert, dichas = corre(KEEPA_V, hist_flojo)
+eq('(7) 🔒 NOT NULL en la viva pero NO en el historico → se queda IS NOT DISTINCT FROM',
+   'h.asin IS NOT DISTINCT FROM v.asin' in (condicion(insert) or ''), True)
+viva_floja = [colnn('asin', False), colnn('dominio', True), colnn('fecha_foto', True),
+              colnn('rank', True)]
+r, err, insert, dichas = corre(viva_floja, KEEPA_V)
+eq('(7) 🔒 NOT NULL en el historico pero NO en la viva → se queda IS NOT DISTINCT FROM',
+   'h.dominio IS NOT DISTINCT FROM v.dominio' in (condicion(insert) or ''), True)
+# 🔒 Y todo admitiendo nulos: lo de siempre, sin un solo `=`.
+r, err, insert, dichas = corre(NORMALES, NORMALES)
+eq('(7) 🔒 todo con nulos: exactamente lo de antes',
+   condicion(insert),
+   'h.asin IS NOT DISTINCT FROM v.asin AND h.dominio IS NOT DISTINCT FROM v.dominio '
+   'AND h.fecha_foto IS NOT DISTINCT FROM v.fecha_foto')
+
+# listings_amazon (el otro que llama): seller_sku y fecha_informe NOT NULL en las dos.
+LIST_V = [colnn('seller_sku', False), colnn('fecha_informe', False), colnn('asin', False)]
+cur = CursorFalso(LIST_V, LIST_V)
+archivar_foto(cur, 'listings_amazon', ['seller_sku'], 'fecha_informe')
+insert = next((e for e in cur.ejecutadas if 'insert into' in e.lower()), '')
+eq('(7) 🔴 listings: `=` en las dos columnas de la clave',
+   condicion(insert), 'h.seller_sku = v.seller_sku AND h.fecha_informe = v.fecha_informe')
+
 print('')
 if fallos:
     print('%d FALLOS: %s' % (len(fallos), ', '.join(fallos)))
