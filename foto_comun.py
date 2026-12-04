@@ -688,10 +688,10 @@ def archivar_foto(cur, tabla_viva, pk_cols, col_fecha, etiqueta='HISTORICO', exc
     # 🔴 `=` EN LAS COLUMNAS QUE NO ADMITEN NULOS, Y NO ES ESTILO: ES EL ÍNDICE. Con
     #    `IS NOT DISTINCT FROM` en toda la clave, Postgres no puede usar
     #    `idx_<tabla>_hist_idem` para buscar y recorre el histórico entero por cada fila
-    #    viva. Medido el 4-dic-2026 en producción (EXPLAIN sin ANALYZE, keepa_escaparate):
-    #    Nested Loop Anti Join de coste 13.966.939 (2.644 vivas × 204.101 del histórico),
-    #    60-66 s por fichero y el corte de 120 s ese día; con `=`, Index Only Scan de
-    #    coste ~4.600.
+    #    viva. Medido el 4-dic-2026 en producción (EXPLAIN sin ANALYZE de la parte SELECT,
+    #    conector de lectura): keepa_escaparate, coste 14.362.264 (2.695 vivas × 205.888
+    #    del histórico) → 14.186 con `=` (Index Only Scan, Index Cond asin+dominio);
+    #    listings_amazon, 585.518 → 772. En keepa eran 60-66 s por fichero.
     # 🔒 Solo donde el resultado es IDÉNTICO: una columna NOT NULL en la viva Y en el
     #    histórico nunca trae nulos, y ahí `=` y `IS NOT DISTINCT FROM` dicen lo mismo.
     #    Si cualquiera de las dos admite nulos (en keepa, `fecha_foto`), se queda

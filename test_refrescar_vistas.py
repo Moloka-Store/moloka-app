@@ -43,18 +43,15 @@ class CursorFalso:
     #    En Postgres, un error dentro de una transaccion la ABORTA ENTERA: todo lo que
     #    venga detras revienta con `InFailedSqlTransaction` hasta que alguien haga commit
     #    o rollback. Sin esto, la mesa daba VERDE con el commit-por-copia quitado --el
-    #    fallo de una copia se llevaria por delante a las demas y al Trackeador, y aqui
+    #    fallo de una copia se llevaria por delante a las demas, y aqui
     #    no se veria--. Cazado el 25-ago rompiendolo a mano.
     def __init__(self, existe=True, dueno='postgres', quien='postgres',
-                 refresco_revienta=None, trackeador='1234 filas en 7.4 s',
-                 trackeador_revienta=None):
+                 refresco_revienta=None):
         self.abortada = False
         self.existe = existe
         self.dueno = dueno
         self.quien = quien
         self.refresco_revienta = refresco_revienta
-        self.trackeador = trackeador
-        self.trackeador_revienta = trackeador_revienta
         self.ejecutadas = []
         self._ultimo = None
 
@@ -71,11 +68,6 @@ class CursorFalso:
             self._ultimo = ('algo' if self.existe else None,)
         elif 'pg_get_userbyid' in s:
             self._ultimo = (self.dueno,)
-        elif 'fn_trackeador_refrescar' in s:
-            if self.trackeador_revienta is not None:
-                self.abortada = True
-                raise self.trackeador_revienta
-            self._ultimo = (self.trackeador,)
         elif 'refresh materialized view' in s:
             if self.refresco_revienta is not None:
                 self.abortada = True
@@ -156,8 +148,12 @@ def refrescos(cur):
 
 
 def pos_trackeador(cur):
+    """Donde se toco la copia del Trackeador, por cualquiera de los dos caminos: su funcion
+    (`fn_trackeador_refrescar`) o un REFRESH directo de `mv_trackeador_pantalla`. -1 = no se
+    toco. Desde el 4-dic-2026 los cargadores no la tocan nunca."""
     for i, e in enumerate(cur.ejecutadas):
-        if 'fn_trackeador_refrescar' in e.lower():
+        t = e.lower()
+        if 'fn_trackeador_refrescar' in t or 'mv_trackeador_pantalla' in t:
             return i
     return -1
 
@@ -402,13 +398,13 @@ print('\n== 5c) EL TRACKEADOR YA NO SE REFRESCA DESDE LOS CARGADORES (4-dic-2026
 #    ese dia cada carga lanzaba `fn_trackeador_refrescar(false)` al acabar: ~8 pasadas al
 #    dia, cuatro seguidas con los CSV de Keepa. Ahora lo hace una sola tarea de la v2.
 # 🔒 Se EJECUTA para TODAS las fuentes del mapa y para una desconocida, con el doble que
-#    sabe contestar a `fn_trackeador_refrescar`: si alguien vuelve a enganchar la llamada,
-#    `pos_trackeador` la ve aqui. Leer el fuente buscando el nombre no valdria: la
-#    cabecera de refrescar_vistas lo nombra a proposito.
+#    apunta todo lo que se le manda: si alguien vuelve a enganchar la funcion o un REFRESH
+#    directo de `mv_trackeador_pantalla`, `pos_trackeador` lo ve aqui. Leer el fuente
+#    buscando el nombre no valdria: la cabecera de refrescar_vistas lo nombra a proposito.
 for fuente in sorted(REFRESCOS_POR_FUENTE) + ['una_fuente_sin_copias']:
     c = CursorFalso()
     r, txt, _ = corre(c, fuente=fuente)
-    eq('(5c) 🔴 %s: NO llama a fn_trackeador_refrescar' % fuente, pos_trackeador(c), -1)
+    eq('(5c) 🔴 %s: NO toca la copia del Trackeador' % fuente, pos_trackeador(c), -1)
     eq('(5c) 🔒 %s: … y sus copias SI se refrescan' % fuente,
        len(refrescos(c)), len(REFRESCOS_POR_FUENTE.get(fuente, ())))
     eq('(5c) 🔒 %s: … y sale bien' % fuente, r, True)
