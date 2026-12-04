@@ -685,7 +685,23 @@ def archivar_foto(cur, tabla_viva, pk_cols, col_fecha, etiqueta='HISTORICO', exc
             f"no rellena: {obligatorias_sin_cubrir}. El INSERT reventaría. No se archiva nada.")
 
     # Apilar: la foto viva entera que aún NO esté archivada (por PK + fecha).
-    cond = " AND ".join(f"h.{c} IS NOT DISTINCT FROM v.{c}" for c in idem)
+    # 🔴 `=` EN LAS COLUMNAS QUE NO ADMITEN NULOS, Y NO ES ESTILO: ES EL ÍNDICE. Con
+    #    `IS NOT DISTINCT FROM` en toda la clave, Postgres no puede usar
+    #    `idx_<tabla>_hist_idem` para buscar y recorre el histórico entero por cada fila
+    #    viva. Medido el 4-dic-2026 en producción (EXPLAIN sin ANALYZE de la parte SELECT,
+    #    conector de lectura): keepa_escaparate, coste 14.362.264 (2.695 vivas × 205.888
+    #    del histórico) → 14.186 con `=` (Index Only Scan, Index Cond asin+dominio);
+    #    listings_amazon, 585.518 → 772. En keepa eran 60-66 s por fichero.
+    # 🔒 Solo donde el resultado es IDÉNTICO: una columna NOT NULL en la viva Y en el
+    #    histórico nunca trae nulos, y ahí `=` y `IS NOT DISTINCT FROM` dicen lo mismo.
+    #    Si cualquiera de las dos admite nulos (en keepa, `fecha_foto`), se queda
+    #    `IS NOT DISTINCT FROM`: dos nulos son la misma foto y no se archivan dos veces.
+    #    La nulabilidad se lee aquí mismo (`_cols`, de pg_attribute), no se supone.
+    sin_nulos = ({r[0] for r in viva_rows if not r[2]}
+                 & {r[0] for r in hist_rows if not r[2]})
+    cond = " AND ".join(
+        f"h.{c} = v.{c}" if c in sin_nulos else f"h.{c} IS NOT DISTINCT FROM v.{c}"
+        for c in idem)
     cur.execute(
         f"INSERT INTO {tabla_hist} ({', '.join(cols_viva)}, archivado_en) "
         f"SELECT {', '.join('v.' + c for c in cols_viva)}, now() "
@@ -787,8 +803,16 @@ def avisar_a_la_app(etiquetas, escribir=print):
 
 
 def refrescar_vistas(con, fuente, escribir=print):
-    """Pone al dia las copias que dependen de `fuente`. Devuelve True si TODAS quedaron
-    al dia --las materializadas de esa fuente y la del Trackeador--.
+    """Pone al dia las materializadas que dependen de `fuente`. Devuelve True si TODAS
+    quedaron al dia.
+
+    🔴 LA COPIA DEL TRACKEADOR YA NO SE REFRESCA AQUI (4-dic-2026, Fernando: «necesito
+       que pase solo una vez un poco antes de las 9»). Hasta ese dia cada carga de
+       informe lanzaba `fn_trackeador_refrescar(false)` al final: unas 8 pasadas al dia,
+       cuatro de ellas seguidas con los cuatro CSV de Keepa entre las 08:00 y las 08:40,
+       de 35-49 s cada una, con la base (Micro, 1 GB) reiniciandose a esas horas. La
+       pasada de la manana la hace una sola tarea de la v2; la de las 21:45 sigue en
+       pg_cron. Los cargadores solo ponen al dia sus materializadas.
 
     `con` es la conexion del procesador CON EL COMMIT YA HECHO.
 
@@ -797,12 +821,8 @@ def refrescar_vistas(con, fuente, escribir=print):
        hace falta para arreglarlo (quien es, quien es el dueno, y el error exacto), y el
        centinela de la pantalla lo dira tambien en el dato.
 
-    ⏱️ ESTO TARDA, Y SE DIMENSIONA POR EL PEOR CASO, NO POR EL MEJOR. Solo el refresco
-       del Trackeador ha medido 17,9 · 8,6 · 7,6 · 7,1 · 2,7 s en sus ultimas cinco
-       corridas: se cuenta con 18 s, no con 7. Sumadas las nueve materializadas de la
-       casa mas la suya, una carga de informe puede pasar un MINUTO aqui. No es un
-       problema --va despues del commit y nadie espera-- pero que no sorprenda ver un
-       workflow tardando eso.
+    ⏱️ ESTO TARDA: cada materializada es un REFRESH CONCURRENTLY entero. Va despues del
+       commit y nadie espera, pero que no sorprenda ver un workflow tardando en este paso.
     """
     vistas = REFRESCOS_POR_FUENTE.get(fuente, ())
 
@@ -840,7 +860,7 @@ def refrescar_vistas(con, fuente, escribir=print):
     # 🔴 CADA COPIA, SU PROPIA TRANSACCION. Si un REFRESH falla dentro de una transaccion
     #    compartida, Postgres la ABORTA entera y todo lo que venga detras revienta con
     #    "current transaction is aborted": una copia rota se llevaria por delante a las
-    #    demas y al Trackeador. Con commit por copia, cada una cae sola.
+    #    demas. Con commit por copia, cada una cae sola.
     todo_bien = True
     cur = None
     quien = '?'
@@ -860,16 +880,10 @@ def refrescar_vistas(con, fuente, escribir=print):
             if not _refrescar_una(con, cur, vista, quien, escribir):
                 todo_bien = False
 
-        # 🔴 EL TRACKEADOR VA AL FINAL Y VA SIEMPRE, tenga esta fuente materializadas o
-        #    no. `v_trackeador_pantalla` bebe de NUEVE tablas --compras, escaner_memoria,
-        #    inventario_fba, inventario_internacional, keepa_escaparate, listings_amazon,
-        #    paneu_oferta_pais, productos y transacciones_movimientos--, o sea de casi
-        #    todos los informes. Es lo que hace que su pestana refleje el Keepa de la
-        #    manana en vez del de ayer.
-        # 🔒 Y va DESPUES de las nuestras a proposito: su vista lee las mismas tablas, asi
-        #    que ponerla primero la dejaria mirando lo de antes.
-        if not _refrescar_trackeador(con, cur, escribir):
-            todo_bien = False
+        # 🔴 Y AQUI SE ACABA: el Trackeador NO (ver la cabecera, 4-dic-2026). Su copia
+        #    bebe de casi todos los informes, pero se pone al dia una vez por la manana,
+        #    despues de Keepa, en una tarea de la v2, y a las 21:45 en pg_cron. Volver a
+        #    llamarlo desde aqui devolveria las cuatro pasadas seguidas de cada manana.
 
     except Exception as e:
         # 🔴 NO SE DEJA SUBIR LA EXCEPCION, NUNCA. El commit del informe ya paso: el dato
@@ -936,37 +950,4 @@ def _refrescar_una(con, cur, vista, quien, escribir):
         escribir(f"        DEFINER de {dueno} con EXECUTE para {quien}.")
         return False
     escribir(f"   · {vista} refrescada en {(time.time()-t0)*1000:.0f} ms (dueno: {dueno})")
-    return True
-
-
-def _refrescar_trackeador(con, cur, escribir):
-    """`fn_trackeador_refrescar(false)`, que pone al dia `mv_trackeador_pantalla`.
-
-    🔒 EL `false` NO ES UN DETALLE: es el modo "no relances". La funcion registra el
-       fallo en `trackeador_refrescos`, devuelve el texto del error y NO lanza
-       excepcion, para que aqui quede escrito QUE fallo en vez de una excepcion
-       generica tragada por el manejador de arriba. El `true` es para su cron de las
-       19:45, que si tiene que verse rojo.
-    """
-    t0 = time.time()
-    try:
-        cur.execute("SELECT public.fn_trackeador_refrescar(false)")
-        salida = cur.fetchone()[0]
-        con.commit()
-    except psycopg2.Error as e:
-        con.rollback()
-        escribir(f"   · ❌ trackeador: NO SE HA PODIDO REFRESCAR. {str(e).strip()}")
-        escribir("        Su pestana se queda con la foto anterior.")
-        return False
-    ms = (time.time() - t0) * 1000
-    # 🔴 QUE DEVUELVA TEXTO NO SIGNIFICA QUE HAYA IDO BIEN. Con `false` la funcion se
-    #    traga su propia excepcion y devuelve 'ERROR: ...' como valor NORMAL. Mirar solo
-    #    "no ha lanzado" daria verde sobre un refresco fallido: una comprobacion que no
-    #    puede fallar.
-    if salida is None or str(salida).startswith('ERROR:'):
-        escribir(f"   · ❌ trackeador: {salida}")
-        escribir("        Su pestana se queda con la foto anterior. Queda registrado en")
-        escribir("        `trackeador_refrescos`, con el error.")
-        return False
-    escribir(f"   · trackeador refrescado en {ms:.0f} ms ({salida})")
     return True

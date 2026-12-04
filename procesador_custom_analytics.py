@@ -1969,9 +1969,9 @@ def main():
         #    efectos secundarios deja de ser un ensayo.
         # 🔴 ESTE PROCESADOR NO TENIA GANCHO HASTA HOY, y era el unico hueco: la copia
         #    `mv_demanda_asin_ultima` no se pondria al dia sola, asi que la pantalla
-        #    ensenaria la demanda ANTERIOR con toda naturalidad. Y de paso ahora esta
-        #    corrida tambien pone al dia la copia del Trackeador, que tambien mira la
-        #    demanda.
+        #    ensenaria la demanda ANTERIOR con toda naturalidad. (La copia del
+        #    Trackeador ya NO la refresca esta corrida desde el 4-dic-2026: ver la
+        #    cabecera de refrescar_vistas en foto_comun.py.)
         refrescar_vistas(con, 'custom_analytics')
         print(f"\n✅ APLICADO en {ENTORNO}: {insertadas} filas de {PAIS} · lectura {leido_at} en "
               f"demanda_asin (lectura recerrada por igualdad; el resto de la serie intacto; RLS "

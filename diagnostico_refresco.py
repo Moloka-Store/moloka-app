@@ -40,8 +40,10 @@ DB_URL = os.environ.get('DB_URL', '')
 ENTORNO = os.environ.get('ENTORNO', 'staging').strip().lower()
 FUENTE = os.environ.get('FUENTE', 'ledger').strip().lower()
 
-# Las que el mapa conoce mas las que solo mueven la copia del Trackeador.
-FUENTES_VALIDAS = set(REFRESCOS_POR_FUENTE) | {'keepa'}
+# Las que el mapa conoce. (Hasta el 4-dic-2026 se anadia `keepa` a mano porque solo
+# movia la copia del Trackeador; hoy keepa tiene la suya en el mapa y el Trackeador ya
+# no se refresca desde aqui.)
+FUENTES_VALIDAS = set(REFRESCOS_POR_FUENTE)
 
 
 def main():
@@ -52,12 +54,10 @@ def main():
 
     if not DB_URL:
         sys.exit("Falta DB_URL. Revisa los secrets del workflow.")
-    # 🔴 UNA FUENTE VALIDA NO ES "una que esta en el mapa de materializadas". Desde el
-    #    25-ago-2026, `refrescar_vistas` refresca TAMBIEN la copia del Trackeador, y eso
-    #    corre para CUALQUIER fuente --tenga materializadas propias o no--. `keepa` es
-    #    justo ese caso: no tiene ninguna nuestra y si alimenta la suya.
-    #    Este guardarrail rechazaba `keepa` y habria hecho creer que no se puede
-    #    diagnosticar el camino que mas falta hacia comprobar.
+    # 🔒 Una fuente valida es una del mapa de materializadas. Del 25-ago al 4-dic-2026
+    #    `refrescar_vistas` refrescaba tambien la copia del Trackeador para cualquier
+    #    fuente; ya no (la pasada de la manana es una tarea de la v2), asi que este
+    #    diagnostico mide solo las materializadas de la fuente elegida.
     if FUENTE not in FUENTES_VALIDAS:
         sys.exit(f"FUENTE desconocida: {FUENTE!r}. Conocidas: "
                  f"{', '.join(sorted(FUENTES_VALIDAS))}")

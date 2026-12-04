@@ -43,18 +43,15 @@ class CursorFalso:
     #    En Postgres, un error dentro de una transaccion la ABORTA ENTERA: todo lo que
     #    venga detras revienta con `InFailedSqlTransaction` hasta que alguien haga commit
     #    o rollback. Sin esto, la mesa daba VERDE con el commit-por-copia quitado --el
-    #    fallo de una copia se llevaria por delante a las demas y al Trackeador, y aqui
+    #    fallo de una copia se llevaria por delante a las demas, y aqui
     #    no se veria--. Cazado el 25-ago rompiendolo a mano.
     def __init__(self, existe=True, dueno='postgres', quien='postgres',
-                 refresco_revienta=None, trackeador='1234 filas en 7.4 s',
-                 trackeador_revienta=None):
+                 refresco_revienta=None):
         self.abortada = False
         self.existe = existe
         self.dueno = dueno
         self.quien = quien
         self.refresco_revienta = refresco_revienta
-        self.trackeador = trackeador
-        self.trackeador_revienta = trackeador_revienta
         self.ejecutadas = []
         self._ultimo = None
 
@@ -71,11 +68,6 @@ class CursorFalso:
             self._ultimo = ('algo' if self.existe else None,)
         elif 'pg_get_userbyid' in s:
             self._ultimo = (self.dueno,)
-        elif 'fn_trackeador_refrescar' in s:
-            if self.trackeador_revienta is not None:
-                self.abortada = True
-                raise self.trackeador_revienta
-            self._ultimo = (self.trackeador,)
         elif 'refresh materialized view' in s:
             if self.refresco_revienta is not None:
                 self.abortada = True
@@ -156,8 +148,12 @@ def refrescos(cur):
 
 
 def pos_trackeador(cur):
+    """Donde se toco la copia del Trackeador, por cualquiera de los dos caminos: su funcion
+    (`fn_trackeador_refrescar`) o un REFRESH directo de `mv_trackeador_pantalla`. -1 = no se
+    toco. Desde el 4-dic-2026 los cargadores no la tocan nunca."""
     for i, e in enumerate(cur.ejecutadas):
-        if 'fn_trackeador_refrescar' in e.lower():
+        t = e.lower()
+        if 'fn_trackeador_refrescar' in t or 'mv_trackeador_pantalla' in t:
             return i
     return -1
 
@@ -180,10 +176,12 @@ eq('(1) 🔒 avisa a la app', '/api/cache/invalidar' in txt, True)
 # 🔴 CADA COPIA EN SU PROPIA TRANSACCION: sin commit por copia, un REFRESH fallido
 #    abortaria la transaccion entera y todo lo de detras reventaria con "current
 #    transaction is aborted". Anclado sobre el RECUENTO, no sobre "hubo algun commit".
-# Uno por el sondeo inicial, uno por cada copia, y uno del trackeador. EXACTO, no
-# ">=": con un solo commit al final el ">=" salia verde igual (medido rompiendolo).
-eq('(1) 🔴 confirma cada copia por separado', con.commits, len(refrescos(c)) + 2)
+# Uno por el sondeo inicial y uno por cada copia (el del trackeador se fue el
+# 4-dic-2026). EXACTO, no ">=": con un solo commit al final el ">=" salia verde igual
+# (medido rompiendolo).
+eq('(1) 🔴 confirma cada copia por separado', con.commits, len(refrescos(c)) + 1)
 eq('(1) 🔒 y no deshace nada', con.rollbacks, 0)
+eq('(1) 🔴 y NO refresca el trackeador (4-dic-2026)', pos_trackeador(c), -1)
 
 print('\n== 2) LA MV NO EXISTE TODAVIA (la migracion no se ha aplicado) ==')
 c = CursorFalso(existe=False)
@@ -195,10 +193,7 @@ eq('(2) … diciendo que la migracion falta', 'no se ha aplicado' in txt.lower()
 eq('(2) 🔒 … y aclarando que la carga SI esta hecha',
    'el informe ya esta escrito' in txt.lower(), True)
 eq('(2) 🔴 NO avisa a la app', '/api/cache/invalidar' in txt, False)
-# 🔴 UNA COPIA QUE FALTA NO PUEDE LLEVARSE POR DELANTE AL TRACKEADOR. Es la razon de
-#    ser del commit por copia: si compartieran transaccion, este caso la dejaria
-#    abortada y el trackeador ni se intentaria.
-eq('(2) 🔴 … pero el trackeador SI se refresca igual', pos_trackeador(c) >= 0, True)
+eq('(2) 🔒 … ni llama al trackeador', pos_trackeador(c), -1)
 
 print('\n== 3) NO ES DUENO: REFRESH exige propiedad, no permisos ==')
 c = CursorFalso(quien='otro_usuario', dueno='postgres',
@@ -213,7 +208,12 @@ eq('(3) 🔒 … y como se arregla', 'SECURITY' in txt, True)
 eq('(3) 🔴 NO avisa a la app', '/api/cache/invalidar' in txt, False)
 # 🔴 El REFRESH fallido se DESHACE, para no dejar la transaccion abortada detras.
 eq('(3) 🔴 deshace la suya y sigue', con.rollbacks >= 1, True)
-eq('(3) 🔴 … y el trackeador se refresca igual', pos_trackeador(c) >= 0, True)
+# 🔴 UNA COPIA ROTA NO SE LLEVA POR DELANTE A LA SIGUIENTE. Es la razon de ser del
+#    commit por copia: si compartieran transaccion, la primera la dejaria abortada y
+#    la segunda ni se intentaria. (Hasta el 4-dic-2026 esto se miraba con el
+#    trackeador, que iba detras; ahora se mira con la segunda copia del ledger.)
+eq('(3) 🔴 … y la segunda copia se intenta igual', len(refrescos(c)), 2)
+eq('(3) 🔒 … sin llamar al trackeador', pos_trackeador(c), -1)
 
 print('\n== 3b) UN FALLO INESPERADO NO PUEDE TUMBAR LA CORRIDA ==')
 # 🔴 EL DANO DE VERDAD NO ES QUE FALLE EL REFRESCO: es que el workflow salga ROJO.
@@ -278,14 +278,13 @@ print('\n== 4) UNA FUENTE QUE NO TIENE MATERIALIZADAS ==')
 #    probaba el camino normal con otro nombre, y salia verde. Es la trampa de anclar
 #    un test en un valor que puede CAMBIAR DE SIGNIFICADO. Ahora usa un nombre que no
 #    existe a proposito, que es lo unico que no puede dejar de cumplirse.
-# 🔴 ESTE CASO CAMBIO DE SIGNO EL 25-ago-2026, Y ES LO QUE HACE QUE EL TRACKEADOR VEA
-#    EL KEEPA DE LA MANANA. Antes se salia CALLADO por la puerta de atras. Pero
-#    `v_trackeador_pantalla` bebe de nueve tablas --entre ellas keepa_escaparate--, o
-#    sea de informes que NO tienen materializada propia. Si el gancho se saltase esas
-#    fuentes, su pestana seguiria ensenando la foto de ayer.
+# 🔴 ESTE CASO HA CAMBIADO DE SIGNO DOS VECES. El 25-ago-2026 paso a refrescar el
+#    trackeador aunque la fuente no tuviera copias; el 4-dic-2026 el trackeador salio
+#    de los cargadores (lo pone al dia una sola tarea de la v2 por la manana), asi que
+#    ahora una fuente sin copias no hace NADA en la base mas alla del sondeo.
 c = CursorFalso()
 r, txt, con = corre(c, fuente='una_fuente_sin_copias')
-eq('(4) 🔴 el trackeador se refresca IGUAL', pos_trackeador(c) >= 0, True)
+eq('(4) 🔴 NO llama al trackeador', pos_trackeador(c), -1)
 eq('(4) 🔒 … pero no refresca ninguna materializada nuestra', len(refrescos(c)), 0)
 eq('(4) devuelve True', r, True)
 # 🔒 Y no avisa de NADA a la app: esta fuente no tiene etiquetas porque no tiene copias.
@@ -394,34 +393,24 @@ eq('(5b) … y tambien del inventario', 'inventario' in txt_tx, True)
 eq('(5b) 🔴 el ledger NO avisa de la rentabilidad', 'rentabilidad' in txt_led, False)
 eq('(5b) 🔒 … pero si avisa de lo suyo', 'inventario' in txt_led, True)
 
-print('\n== 5c) EL TRACKEADOR: AL FINAL, Y SU FALLO NO ES MUDO ==')
-c = CursorFalso()
-_, txt, _ = corre(c, fuente='transacciones')
-# 🔴 DESPUES de las nuestras, no antes: su vista lee las mismas tablas, asi que
-#    ponerla primero la dejaria mirando la foto anterior. Aqui el ORDEN es lo que se
-#    esta probando, asi que compararlo por posicion es lo correcto.
-eq('(5c) 🔴 va DESPUES de todas las nuestras',
-   pos_trackeador(c) > max(c.ejecutadas.index(e) for e in refrescos(c)), True)
-eq('(5c) 🔒 … y en modo "no relances" (false)',
-   'false' in c.ejecutadas[pos_trackeador(c)].lower(), True)
-eq('(5c) dice cuanto tardo y que devolvio', 'trackeador refrescado en' in txt, True)
-
-# 🔴 LA MITAD QUE SE OLVIDA: con `false`, la funcion SE TRAGA su excepcion y devuelve
-#    'ERROR: ...' COMO VALOR NORMAL. Mirar solo "no ha lanzado" daria verde sobre un
-#    refresco fallido -- una comprobacion que no puede fallar.
-c = CursorFalso(trackeador='ERROR: refresco sospechoso: solo 3 filas')
-r, txt, _ = corre(c, fuente='transacciones')
-eq('(5c) 🔴 un ERROR devuelto como TEXTO cuenta como fallo', r, False)
-eq('(5c) … y se ve el motivo', 'solo 3 filas' in txt, True)
-eq('(5c) 🔴 … y NO avisa a la app', '/api/cache/invalidar' in txt, False)
-
-# 🔒 Y si revienta de verdad, tampoco tumba la corrida ni se lleva a las nuestras.
-c = CursorFalso(trackeador_revienta=psycopg2.errors.InsufficientPrivilege(
-    'permission denied for function fn_trackeador_refrescar'))
-r, txt, con = corre(c, fuente='transacciones')
-eq('(5c) 🔒 si revienta, devuelve False sin tumbar nada', r, False)
-eq('(5c) 🔒 … diciendo el error', 'permission denied' in txt, True)
-eq('(5c) 🔒 … y las nuestras SI se habian refrescado', len(refrescos(c)), 4)   # transacciones: ventanas + rentabilidad + asin_con_pedido + velocidad
+print('\n== 5c) EL TRACKEADOR YA NO SE REFRESCA DESDE LOS CARGADORES (4-dic-2026) ==')
+# 🔴 Fernando, 4-dic-2026: «necesito que pase solo una vez un poco antes de las 9». Hasta
+#    ese dia cada carga lanzaba `fn_trackeador_refrescar(false)` al acabar: ~8 pasadas al
+#    dia, cuatro seguidas con los CSV de Keepa. Ahora lo hace una sola tarea de la v2.
+# 🔒 Se EJECUTA para TODAS las fuentes del mapa y para una desconocida, con el doble que
+#    apunta todo lo que se le manda: si alguien vuelve a enganchar la funcion o un REFRESH
+#    directo de `mv_trackeador_pantalla`, `pos_trackeador` lo ve aqui. Leer el fuente
+#    buscando el nombre no valdria: la cabecera de refrescar_vistas lo nombra a proposito.
+for fuente in sorted(REFRESCOS_POR_FUENTE) + ['una_fuente_sin_copias']:
+    c = CursorFalso()
+    r, txt, _ = corre(c, fuente=fuente)
+    eq('(5c) 🔴 %s: NO toca la copia del Trackeador' % fuente, pos_trackeador(c), -1)
+    eq('(5c) 🔒 %s: … y sus copias SI se refrescan' % fuente,
+       len(refrescos(c)), len(REFRESCOS_POR_FUENTE.get(fuente, ())))
+    eq('(5c) 🔒 %s: … y sale bien' % fuente, r, True)
+import foto_comun  # noqa: E402
+eq('(5c) 🔒 y la funcion que lo hacia ya no existe',
+   hasattr(foto_comun, '_refrescar_trackeador'), False)
 
 print('\n== 6) LOS PROCESADORES LO LLAMAN DE VERDAD ==')
 # 🔴 Un CI verde no prueba que una feature este viva. `refrescar_vistas` puede estar
