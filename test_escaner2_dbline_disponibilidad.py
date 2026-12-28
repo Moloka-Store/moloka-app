@@ -9,6 +9,9 @@ QUE PRUEBA:
   (B) el bueno aplica (lotes de 500, recuentos, huella de contenido, sin `fecha_salida`, una llamada a
       disp_aplicar_pasada); «al día» por contenido en VERDE sin subir nada; fichero ilegible, filas por debajo del
       minimo, sin minimo en la base y error de la descarga: no aplican y dicen por que.
+  (M) (28-dic-2026) EL MINIMO DE DISPONIBLES ES EL DE LA BASE (disp_parametros.disponibles_minimo): 9.000 disponibles
+      pasan con 7.900 y se paran con 11.000; justo en el minimo pasa y uno menos no; sin valor (o con uno que no vale)
+      en la base, rojo sin bajar nada; y dos mutantes (el numero fijo de antes, seguir sin minimo) lo ponen en rojo.
   (C) 🔴 EL REGISTRO NO SUELTA DATOS: la descarga de mentira imprime la «respuesta del login», una URL y el usuario y
       la clave (como puede hacer descargar_dbline.py); nada de eso, ni un codigo, EAN, nombre o precio, sale al
       registro; y el motivo que queda en la base, tampoco la URL ni los secretos.
@@ -94,8 +97,8 @@ class _Consulta:
         self.accion = 'delete'
         return self
 
-    def select(self, *_a, **_k):
-        self.accion = 'select'
+    def select(self, columnas='*', **_k):
+        self.accion, self.columnas = 'select', columnas
         return self
 
     def upsert(self, d, **_k):
@@ -145,7 +148,9 @@ class _Consulta:
             desde, hasta = self.rango
             r = [{'tipo': c['tipo'], 'marca': c['marca']} for c in todas[desde:hasta + 1]]
         elif self.tabla == 'disp_parametros' and self.accion == 'select':
-            r = [{'crudo_minimo': b.minimo}] if b.minimo is not None else []
+            fila_par = {'crudo_minimo': b.minimo, 'disponibles_minimo': b.minimo_disp}
+            pedidas = [c.strip() for c in self.columnas.split(',')]
+            r = [{c: fila_par[c] for c in pedidas}] if b.parametros else []
         elif self.tabla == 'nov_parametros' and self.accion == 'select':
             # (encargo DB6) El interruptor de las novedades de DBLine, APAGADO: la valoración solo se cierra.
             r = [{'proveedor': 'DBLINE', 'marcas': ['Funko', 'Pyramid'], 'valorar': False}]
@@ -162,12 +167,14 @@ class _Consulta:
 
 class Base:
     def __init__(self, minimo=1000, ultima_huella=None, cambios=(), descuadre=False, error_cambios=False,
-                 falla_seleccion=False, marca_parecida=0):
+                 falla_seleccion=False, marca_parecida=0, minimo_disp=500, parametros=True):
         """cambios: (tipo, marca) que deja disp_aplicar_pasada en disp_cambio al aplicar, y sus n_* en la pasada
         (descuadre=True: n_entran de mas, como si la lectura de disp_cambio se hubiera quedado corta).
         (Encargo DB6) falla_seleccion: nov_seleccionar_pasada revienta con un texto que lleva una fila y la URL;
-        marca_parecida: lo que devuelve la seleccion para el vigia de las marcas."""
-        self.minimo, self.ultima_huella = minimo, ultima_huella
+        marca_parecida: lo que devuelve la seleccion para el vigia de las marcas.
+        minimo y minimo_disp: crudo_minimo y disponibles_minimo de la fila DBLINE de disp_parametros (bajos: los de la
+        casa obligarian a fabricar Excel enormes); parametros=False: no hay fila."""
+        self.minimo, self.minimo_disp, self.parametros, self.ultima_huella = minimo, minimo_disp, parametros, ultima_huella
         self.pasadas, self.lectura, self.lotes, self.rpcs = {}, [], [], []
         self.al_aplicar, self.descuadre, self.error_cambios = list(cambios), descuadre, error_cambios
         self.cambios, self.lecturas_cambio = [], []
@@ -279,11 +286,6 @@ def limpio_de_datos(texto):
     return [p for p in PROHIBIDO if p in texto]
 
 
-# Los minimos de la casa (16.500 filas, 11.000 disponibles) obligarian a fabricar Excel enormes: se bajan los del
-# modulo durante el banco (el programa los lee de escaner2_dbline).
-import escaner2_dbline as DB  # noqa: E402
-DB.MIN_DISPONIBLES = 500
-
 # ── (B) El bueno aplica ───────────────────────────────────────────────────────────────────
 bueno = libro(1200)
 cod, log, base = correr(bueno)
@@ -320,7 +322,7 @@ eq('vaciado: filas por debajo del minimo', (cod, p['estado'], base.lotes), (1, '
 cod, log, base = correr(libro(1200, disponibles=100))
 p = list(base.pasadas.values())[0]
 eq('vaciado: disponibles por debajo del minimo', (cod, p['estado']), (1, 'rechazada_vaciado'))
-cod, log, base = correr(bueno, base=Base(minimo=None))
+cod, log, base = correr(bueno, base=Base(parametros=False))
 p = list(base.pasadas.values())[0]
 eq('sin minimo en la base (falta la migracion): fallida sin bajar', (cod, p['estado'], 'sin mínimo' in p['motivo']),
    (1, 'fallida', True))
@@ -581,6 +583,54 @@ with tempfile.TemporaryDirectory() as _tmp:
         novedades_casos(mutar(PROGRAMA, _antes, _despues, _d, _nombre),
                         lambda n, o, e: _rotos.append(n) if o != e else None)
         eq('(H) 🔴 el banco se pone ROJO con el mutante «%s»' % _nombre, bool(_rotos), True)
+
+# ── (M) El minimo de disponibles, el de la base ───────────────────────────────────────────
+NUEVE_MIL = libro(9000)
+JUSTO, UNO_MENOS = libro(1200, disponibles=500), libro(1200, disponibles=499)
+
+
+def minimo_casos(programa, decir):
+    """Los casos del minimo de disponibles sobre `programa` (el de verdad o un mutante)."""
+    def una(contenido, **k):
+        LLAMADAS_DESCARGA.clear()
+        cod, log, base = correr(contenido, base=Base(**k), programa=programa)
+        return cod, list(base.pasadas.values())[0], base, log, len(LLAMADAS_DESCARGA)
+
+    cod, p, base, _log, _n = una(NUEVE_MIL, minimo_disp=7900)
+    decir('(M) 9.000 disponibles con 7.900 en la base: verde y APLICADA', (cod, p['estado'], p.get('n_disponibles')),
+          (0, 'aplicada', 9000))
+    cod, p, base, _log, _n = una(NUEVE_MIL, minimo_disp=11000)
+    decir('(M) los mismos 9.000 con 11.000 en la base (el numero de antes): rojo, vaciado y sin subir nada',
+          (cod, p['estado'], p.get('motivo'), base.lotes, base.rpcs),
+          (1, 'rechazada_vaciado', 'vaciado: 9000 disponibles, por debajo del mínimo 11000', [], []))
+    cod, p, base, _log, _n = una(JUSTO, minimo_disp=500)
+    decir('(M) justo en el minimo: pasa', (cod, p['estado']), (0, 'aplicada'))
+    cod, p, base, _log, _n = una(UNO_MENOS, minimo_disp=500)
+    decir('(M) uno menos: vaciado', (cod, p['estado']), (1, 'rechazada_vaciado'))
+    for malo in (None, 0, -1, True, '7900'):
+        cod, p, base, log, n = una(bueno, minimo_disp=malo)
+        decir('(M) 🔴 disponibles_minimo %r en la base: rojo, fallida, dicho en el registro y sin bajar ni subir nada' % (malo,),
+              (cod, p['estado'], 'no da un disponibles_minimo válido' in (p.get('motivo') or ''),
+               'no da un disponibles_minimo válido' in log, n, base.lotes, base.rpcs),
+              (1, 'fallida', True, True, 0, [], []))
+    cod, p, base, _log, n = una(bueno, minimo=None)
+    decir('(M) sin crudo_minimo, como antes: rojo, fallida y sin bajar nada',
+          (cod, p['estado'], 'no da un crudo_minimo válido' in (p.get('motivo') or ''), n), (1, 'fallida', True, 0))
+
+
+minimo_casos(PROGRAMA, eq)
+MUTANTES_MINIMO = [
+    ('el numero fijo de antes', "if c['n_disponibles'] < minimo_disp:", "if c['n_disponibles'] < 11000:"),
+    ('seguir sin minimo', "_minimo(par, 'disponibles_minimo')", "(par.get('disponibles_minimo') or 1)"),
+]
+with tempfile.TemporaryDirectory() as _tmp:
+    for _i, (_nombre, _antes, _despues) in enumerate(MUTANTES_MINIMO):
+        _d = os.path.join(_tmp, 'n%d' % _i)
+        os.makedirs(_d)
+        _rotos = []
+        minimo_casos(mutar(PROGRAMA, _antes, _despues, _d, _nombre),
+                     lambda n, o, e: _rotos.append(n) if o != e else None)
+        eq('(M) 🔴 el banco se pone ROJO con el mutante «%s»' % _nombre, bool(_rotos), True)
 
 # ── (PD) 🆕 (Encargo PD, 27-nov-2026) LA LECTURA DEL ESCANEO PRO: la MISMA pasada, con la guarda del PRO ─────────────
 #    escaner2_pro_en_directo._leer_dbline (lo que corre el barrido antes de la foto): la pasada aplica igual; lo de despues de
