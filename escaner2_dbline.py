@@ -38,7 +38,8 @@ unidades).
      (cambian en cada descarga).
   8. CUADRE: la fila 1 trae la FECHA DE HOY (Madrid), diga lo que diga alrededor (italiano o ingles) y con el separador
      que sea (- / .); si la fecha admite dos lecturas (dd-mm y mm-dd), vale si una de las dos es hoy (encargo DB2-B).
-     29 columnas exactas; ≥ MIN_FILAS filas y ≥ MIN_DISPONIBLES disponibles. Si no, LecturaInvalida.
+     29 columnas exactas; ≥ min_filas filas y ≥ min_disponibles disponibles. Si no, LecturaInvalida.
+     El minimo de disponibles lo da siempre quien llama: el de la casa vive en `disp_parametros.disponibles_minimo`.
   9. RECUENTOS POR MARCA para la semana de medicion: total, Funko y Pyramid (filas y disponibles); y, tras aplicar,
      lo que ha cambiado EN ESA PASADA por marca (recuentos_cambios, de las filas de disp_cambio).
  10. SIN AVISOS AL REGISTRO: convertir() corre bajo warnings.catch_warnings(); un aviso de openpyxl puede citar el
@@ -80,7 +81,6 @@ IX = {c: i for i, c in enumerate(COLUMNAS_IT)}  # la posicion de cada columna, p
 FILA_TITULO = 1
 FILA_CABECERA = 3
 MIN_FILAS = 16500        # el 90 % de las 18.414 mas bajas de 3 meses (parte DB1, 10.0.10)
-MIN_DISPONIBLES = 11000  # hoy ~12.500
 MARCA_CHASE = 'FUNKO'
 MARCAS_MEDIDAS = (('funko', 'FUNKO'), ('pyramid', 'PYRAMID'))
 NOTA_PREVENTA = 'PRENOTAZIONE'
@@ -333,7 +333,7 @@ def huella_contenido(filas):
 
 
 # ── El fichero entero → filas de disp_lectura ─────────────────────────────────────────────
-def convertir(contenido, hoy, min_filas=MIN_FILAS, min_disponibles=MIN_DISPONIBLES):
+def convertir(contenido, hoy, min_filas=MIN_FILAS, *, min_disponibles):
     """De los bytes del .xlsx a las filas de disp_lectura, UNA por codigo, con TODAS las marcas y disponibles o no.
     Devuelve (filas, cuentas). LecturaInvalida si la fila 1, la cabecera, la llave, un numero o una fecha de promo no
     se entienden, o si no llega a los minimos (se dicen los recuentos, no los valores).

@@ -304,18 +304,26 @@ _s, c = leer(filas)
 eq('marcas: total, Funko y Pyramid (filas, disponibles)', c['por_marca'],
    {'total': {'filas': 5, 'disponibles': 3}, 'funko': {'filas': 2, 'disponibles': 1},
     'pyramid': {'filas': 1, 'disponibles': 1}})
-eq('cuadre: los minimos de la casa', (DB.MIN_FILAS, DB.MIN_DISPONIBLES), (16500, 11000))
+eq('cuadre: el minimo de filas de la casa', DB.MIN_FILAS, 16500)
+eq('cuadre: el minimo de disponibles NO esta en el modulo (manda disp_parametros.disponibles_minimo)',
+   hasattr(DB, 'MIN_DISPONIBLES'), False)
+try:
+    DB.convertir(excel(filas), HOY, min_filas=1)
+    err = None
+except TypeError as e:
+    err = 'min_disponibles' in str(e)
+eq('cuadre: sin decir el minimo de disponibles no se lee (nunca por defecto)', err, True)
 eq('cuadre: menos filas del minimo → fallida', invalida(filas, min_filas=6), 'cuadre: 5 filas, y el mínimo es 6')
 eq('cuadre: menos disponibles del minimo → fallida', invalida(filas, min_disponibles=4),
    'cuadre: 3 disponibles, y el mínimo es 4')
 try:
-    DB.convertir(excel(filas), HOY)
+    DB.convertir(excel(filas), HOY, min_disponibles=0)
     err = None
 except DB.LecturaInvalida as e:
     err = str(e)
-eq('cuadre: con los minimos por defecto, 5 filas no pasan', err, 'cuadre: 5 filas, y el mínimo es 16500')
+eq('cuadre: con el minimo de filas por defecto, 5 filas no pasan', err, 'cuadre: 5 filas, y el mínimo es 16500')
 try:
-    DB.convertir(b'esto no es un excel', HOY)
+    DB.convertir(b'esto no es un excel', HOY, min_disponibles=0)
     err = None
 except DB.LecturaInvalida as e:
     err = str(e)

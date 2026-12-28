@@ -11,14 +11,15 @@ con la descarga de DBLine y las reglas de escaner2_dbline.py.
    pasada queda 'fallida'.
 
 QUE HACE, EN ORDEN:
-  1. abre una pasada en `disp_pasada` (proveedor DBLINE, 'leyendo', con el id del run) y lee el minimo de filas
-     (`disp_parametros.crudo_minimo`) y la huella de contenido de la ultima pasada APLICADA;
+  1. abre una pasada en `disp_pasada` (proveedor DBLINE, 'leyendo', con el id del run) y lee los minimos de
+     filas y de disponibles (`disp_parametros.crudo_minimo` y `disponibles_minimo`; si falta uno, 'fallida' sin bajar
+     nada) y la huella de contenido de la ultima pasada APLICADA;
   2. baja el catalogo con `descargar_dbline.descargar_catalogo_dbline(verificar=CADENA_DBLINE)` (el mismo que usa el
      director viejo, pero VALIDANDO el certificado contra la cadena GoDaddy de certificados/dbline_cadena.pem; el
      viejo sigue sin validar), con su salida TRAGADA: desde DB2-B ese modulo solo imprime codigos y bytes, pero al
      registro de la pasada no llega nada suyo igualmente;
   3. lee con escaner2_dbline.convertir (la fecha de «hoy», la de Madrid): si no se entiende → 'fallida' con recuentos;
-     filas por debajo del minimo o disponibles por debajo de escaner2_dbline.MIN_DISPONIBLES → 'rechazada_vaciado';
+     filas por debajo del minimo o disponibles por debajo del suyo, los de la base → 'rechazada_vaciado';
   4. «AL DIA» POR CONTENIDO: si la huella de contenido es la de la ultima pasada aplicada → 'rechazada' «al día» y
      VERDE (DBLINE_AL_DIA). El md5 del fichero cambia en cada descarga (la hora va pegada a las fechas) y no sirve;
   5. sube las filas a `disp_lectura` en lotes de 500, deja los recuentos y llama a `disp_aplicar_pasada`; lo que vale
@@ -153,6 +154,13 @@ def _cerrar(sb, pasada, estado, motivo, extra=None):
     sb.table('disp_pasada').update(datos).eq('id', pasada).eq('estado', 'leyendo').execute()
 
 
+def _minimo(par, col):
+    v = par.get(col)
+    if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
+        raise Rechazo('fallida', f'sin mínimo: disp_parametros no da un {col} válido para DBLINE; no se baja nada')
+    return v
+
+
 def pasada(sb, run_id, hoy):
     """La pasada entera. Devuelve el codigo de salida del programa."""
     codigo, pid, fila = aplicar(sb, run_id, hoy)
@@ -172,10 +180,9 @@ def aplicar(sb, run_id, hoy, guarda=None):
     print(f">>> Pasada de disponibilidad de DBLine {pid} abierta (leyendo).", flush=True)
     rec = None
     try:
-        par = sb.table('disp_parametros').select('crudo_minimo').eq('proveedor', PROVEEDOR).execute().data or [{}]
-        minimo = par[0].get('crudo_minimo')
-        if not isinstance(minimo, int) or isinstance(minimo, bool) or minimo <= 0:
-            raise Rechazo('fallida', 'sin mínimo: disp_parametros no da un crudo_minimo válido para DBLINE; no se baja nada')
+        par = (sb.table('disp_parametros').select('crudo_minimo, disponibles_minimo').eq('proveedor', PROVEEDOR)
+                 .execute().data or [{}])[0]
+        minimo, minimo_disp = _minimo(par, 'crudo_minimo'), _minimo(par, 'disponibles_minimo')
         ult = (sb.table('disp_pasada').select('id, huella_contenido').eq('proveedor', PROVEEDOR).eq('estado', 'aplicada')
                  .order('creada_en', desc=True).limit(1).execute().data or [{}])
 
@@ -203,9 +210,9 @@ def aplicar(sb, run_id, hoy, guarda=None):
               f"Pyramid {pm['pyramid']['filas']} (disponibles {pm['pyramid']['disponibles']})", flush=True)
         if n < minimo:
             raise Rechazo('rechazada_vaciado', f'vaciado: {n} filas en el fichero, por debajo del mínimo {minimo}')
-        if c['n_disponibles'] < db.MIN_DISPONIBLES:
+        if c['n_disponibles'] < minimo_disp:
             raise Rechazo('rechazada_vaciado', f"vaciado: {c['n_disponibles']} disponibles, por debajo del mínimo "
-                                               f"{db.MIN_DISPONIBLES}")
+                                               f"{minimo_disp}")
         if ult[0].get('huella_contenido') == c['huella_contenido']:
             raise AlDia(ult[0].get('id'))
         print(">>> Contenido nuevo (la huella no es la de la última pasada aplicada): se sube.", flush=True)
