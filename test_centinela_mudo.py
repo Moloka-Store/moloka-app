@@ -22,6 +22,9 @@ QUE SE PRUEBA:
       FALLA EN ABIERTO (ilegible, no escribible, del formato viejo); Telegram que no confirma; la
       base que no se lee; ningun proveedor con horario; el ensayo; y que el motivo de una pasada va
       al Telegram (escapado) y NUNCA al registro (repo publico).
+      🔴 Y EL COLOR DEL RUN (Fernando, 28-dic-2026: cada rojo es un correo de GitHub): un proveedor
+      caducado sale VERDE si el Telegram ha salido, no tocaba repetirlo o es de noche; ROJO si tocaba
+      y no sale, si faltan claves o si la base no se lee (entera, en parte, de noche o ya avisado).
   (G) EL RELOJ de cron-job.org (RELOJ del .py) cruzado con los horarios de `disp_parametros`
       medidos el 27-nov-2026: cada lectura vencida se mira en menos de una hora, y ninguna vuelta
       del reloj cae en horas de silencio. Y el workflow: `workflow_dispatch` con su ensayo apagado
@@ -149,7 +152,7 @@ def _escenario_de(caso):
     if caso == 'tcg_26nov_1445':
         return _escenario(A_1445, {'TCG': _hasta(TCG_REAL, A_1445)})
     if caso in ('tcg_26nov_1455', 'marca_ilegible', 'marca_no_escribible', 'telegram_falla',
-                'telegram_400', 'ensayo'):
+                'telegram_400', 'telegram_sin_claves', 'sin_llave', 'lectura_parcial', 'ensayo'):
         return _escenario(A_1455, {'TCG': _hasta(TCG_REAL, A_1455)},
                           marca={'HEO': {'desde': None, 'avisado_en': None}} if caso == 'marca_ilegible' else None,
                           ensayo=(caso == 'ensayo'), fallo=caso)
@@ -158,9 +161,10 @@ def _escenario_de(caso):
     if caso == 'tcg_26nov_1655_ya_avisado':
         a = _m('2026-11-26T16:55:00')
         return _escenario(a, {'TCG': _hasta(TCG_REAL, a)}, marca=_marca_tcg(A_1455))
-    if caso == 'tcg_26nov_2055_recordatorio':
+    if caso in ('tcg_26nov_2055_recordatorio', 'recordatorio_telegram_falla'):
         a = _m('2026-11-26T20:55:00')
-        return _escenario(a, {'TCG': _hasta(TCG_REAL, a)}, marca=_marca_tcg(A_1455))
+        return _escenario(a, {'TCG': _hasta(TCG_REAL, a)}, marca=_marca_tcg(A_1455),
+                          fallo='telegram_falla' if caso == 'recordatorio_telegram_falla' else None)
     if caso == 'tcg_26nov_2330_noche':
         a = _m('2026-11-26T23:30:00')
         return _escenario(a, {'TCG': _hasta(TCG_REAL, a)})
@@ -298,6 +302,11 @@ def _escenario_de(caso):
     # --- La base -------------------------------------------------------------------------------
     if caso == 'lectura_falla':
         return _escenario(A_1455, {}, fallo=caso)
+    if caso == 'lectura_falla_ya_avisada':
+        return _escenario(A_1455, {}, fallo='lectura_falla',
+                          marca={'_LECTURA': {'desde': None, 'avisado_en': _m('2026-11-26T12:55:00').isoformat()}})
+    if caso == 'lectura_falla_noche':
+        return _escenario(_m('2026-11-26T23:30:00'), {}, fallo='lectura_falla')
     if caso == 'lectura_vuelve':
         return _escenario(A_1455, {}, marca={'_LECTURA': {'desde': None, 'avisado_en': _m('2026-11-26T10:55:00').isoformat()}})
     if caso == 'sin_horario':
@@ -369,6 +378,8 @@ def hijo(caso):
         def execute(self):
             if FALLO == 'lectura_falla' and self.tabla == 'disp_pasada':
                 raise RuntimeError('SECRETO-DE-LA-BASE: la lectura revienta a proposito')
+            if FALLO == 'lectura_parcial' and self.eqs.get('proveedor') == 'HEO':
+                raise RuntimeError('doble: solo la lectura de HEO revienta')
             if self.tabla == 'disp_parametros':
                 return _Resp([dict(r) for r in ESC['params']])
             assert self.tabla == 'disp_pasada', self.tabla
@@ -427,6 +438,10 @@ def hijo(caso):
     os.environ['TELEGRAM_TOKEN'] = 'FAKE-TG'
     os.environ['TELEGRAM_CHAT_ID'] = '123'
     os.environ['CENTINELA_ENSAYO'] = 'si' if ESC.get('ensayo') else ''
+    if FALLO == 'telegram_sin_claves':
+        del os.environ['TELEGRAM_TOKEN']
+    if FALLO == 'sin_llave':
+        del os.environ['SUPABASE_SERVICE_KEY']
 
     @atexit.register
     def _informe():
@@ -657,8 +672,10 @@ _r = correr('tcg_26nov_1445')
 eq('(C) 🔴 [tcg_26nov_1445] a las 14:45 del 26-nov (13:20 perdida, 14:20 sin vencer): VERDE, cero Telegram',
    (_r['codigo'], _r['telegrams'], _r['veredicto']['TCG']), (0, 0, 'al dia'))
 _r = correr('tcg_26nov_1455')
-eq('(C) 🔴 [tcg_26nov_1455] a las 14:55 (la primera vuelta del reloj tras las 14:50): ROJO, SOLO TCG, UN Telegram',
-   (_r['codigo'], _r['veredicto'], _r['telegrams']), (1, dict(_AL_DIA, TCG='CADUCADO'), 1))
+eq('(C) 🔴 [tcg_26nov_1455] a las 14:55 (la primera vuelta del reloj tras las 14:50): SOLO TCG, UN Telegram, y VERDE',
+   (_r['codigo'], _r['veredicto'], _r['telegrams']), (0, dict(_AL_DIA, TCG='CADUCADO'), 1))
+eq('(C) 🔴 [tcg_26nov_1455] …y el registro sigue diciendo CENTINELA_CADUCADO: TCG',
+   bool(re.search(r'^CENTINELA_CADUCADO: TCG$', _r['registro'], re.M)), True)
 _t = _r['texto']
 eq('(C) 🔴 [tcg_26nov_1455] el aviso dice desde cuando, cuantas se han perdido y cuantos intentos fallaron',
    ['TCG no lee desde el 26-nov 12:23' in _t, '2 lectura(s) prevista(s) sin ninguna buena (13:20, 14:20)' in _t,
@@ -672,16 +689,16 @@ eq('(C) 🔴 [tcg_26nov_1455] REPO PUBLICO: el motivo no sale en el registro',
    ('Estado producto' in _r['registro'], 'formulario' in _r['registro']), (False, False))
 
 _r = correr('tcg_26nov_1655_ya_avisado')
-eq('(C) 🔴 [tcg_26nov_1655_ya_avisado] avisado hace 2 h: CERO Telegram, pero el run sigue ROJO y lo dice',
+eq('(C) 🔴 [tcg_26nov_1655_ya_avisado] avisado hace 2 h: CERO Telegram, el run VERDE (ni correo) y lo dice',
    (_r['telegrams'], _r['codigo'], 'TCG: ya avisado hace menos de 6 h' in _r['registro'], _r['subidas']),
-   (0, 1, True, 0))
+   (0, 0, True, 0))
 _r = correr('tcg_26nov_2055_recordatorio')
 eq('(C) 🔴 [tcg_26nov_2055_recordatorio] a las 6 h, UN recordatorio que dice cuanto lleva',
-   (_r['telegrams'], 'TCG sigue sin leer</b>, desde el 26-nov 12:23 (9 h)' in _r['texto'],
-    _r['marca']['TCG']['avisado_en']), (1, True, _m('2026-11-26T20:55:00').isoformat()))
+   (_r['codigo'], _r['telegrams'], 'TCG sigue sin leer</b>, desde el 26-nov 12:23 (9 h)' in _r['texto'],
+    _r['marca']['TCG']['avisado_en']), (0, 1, True, _m('2026-11-26T20:55:00').isoformat()))
 _r = correr('tcg_26nov_2330_noche')
-eq('(C) 🔴 [tcg_26nov_2330_noche] a las 23:30 no suena ni toca la marca, pero el run es ROJO y lo dice',
-   (_r['telegrams'], _r['subidas'], _r['codigo'], 'fuera de hora (23:30 Madrid)' in _r['registro']), (0, 0, 1, True))
+eq('(C) 🔴 [tcg_26nov_2330_noche] a las 23:30 no suena ni toca la marca: VERDE, y dice que espera a la mañana',
+   (_r['telegrams'], _r['subidas'], _r['codigo'], 'fuera de hora (23:30 Madrid)' in _r['registro']), (0, 0, 0, True))
 _r = correr('tcg_27nov_0955_vuelta')
 eq('(C) 🔴 [tcg_27nov_0955_vuelta] con la historia real del 27-nov: VERDE y UN «TCG vuelve a leer, tras 21 h»',
    (_r['codigo'], _r['telegrams'], '✅ <b>TCG vuelve a leer, tras 21 h</b>' in _r['texto']), (0, 1, True))
@@ -695,13 +712,13 @@ eq('(C) 🔴 [tcg_al_dia_medio] una «al dia» (misma huella) en la de las 13:20
 eq('(C) [tcg_al_dia_medio] …y la ultima buena que dice el registro es la «al dia» (12:21 UTC)',
    bool(re.search(r'^  TCG +ultima buena 2026-11-26 12:21 UTC', _r['registro'], re.M)), True)
 _r = correr('tcg_al_dia_otra_huella')
-eq('(C) 🔴 [tcg_al_dia_otra_huella] la misma rechazada con OTRO contenido no cuenta: ROJO',
-   (_r['codigo'], _r['veredicto']['TCG'], _r['telegrams']), (1, 'CADUCADO', 1))
+eq('(C) 🔴 [tcg_al_dia_otra_huella] la misma rechazada con OTRO contenido no cuenta: CADUCADO',
+   (_r['codigo'], _r['veredicto']['TCG'], _r['telegrams']), (0, 'CADUCADO', 1))
 _r = correr('ocio_al_dia_md5')
 eq('(C) 🔴 [ocio_al_dia_md5] la «al dia» de OcioStock (mismo md5, sin huella) cuenta: VERDE',
    (_r['codigo'], _r['veredicto']['OCIOSTOCK']), (0, 'al dia'))
 _r = correr('ocio_md5_distinto')
-eq('(C) 🔴 [ocio_md5_distinto] con otro md5, no: ROJO', (_r['codigo'], _r['veredicto']['OCIOSTOCK']), (1, 'CADUCADO'))
+eq('(C) 🔴 [ocio_md5_distinto] con otro md5, no: CADUCADO', (_r['codigo'], _r['veredicto']['OCIOSTOCK']), (0, 'CADUCADO'))
 
 # --- Fines de semana -------------------------------------------------------------
 print()
@@ -710,9 +727,9 @@ for _caso, _esperado in (('osma_domingo', 'al dia'), ('osma_lunes_0744', 'al dia
                          ('dbline_lunes_0955', 'CADUCADO'), ('heo_domingo_0755', 'al dia')):
     _prov = _caso.split('_')[0].upper()
     _r = correr(_caso)
-    eq('(C) 🔴 [%s] %s %s' % (_caso, _prov, 'sin falsa alarma: VERDE' if _esperado == 'al dia'
-                              else 'entre semana, sin sus dos lecturas: ROJO'),
-       (_r['codigo'], _r['veredicto']), (0 if _esperado == 'al dia' else 1, dict(_AL_DIA, **{_prov: _esperado})))
+    eq('(C) 🔴 [%s] %s %s' % (_caso, _prov, 'sin falsa alarma: AL DIA' if _esperado == 'al dia'
+                              else 'entre semana, sin sus dos lecturas: CADUCADO'),
+       (_r['codigo'], _r['veredicto']), (0, dict(_AL_DIA, **{_prov: _esperado})))
 
 # --- El suelo de 26 h: nadie avisa mas tarde que el vigilante viejo ------------------
 print()
@@ -730,7 +747,7 @@ for _caso, _prov, _esperado, _dice in (
          'la primera del lunes perdida (58,8 h desde el viernes): avisa a las 07:55')):
     _r = correr(_caso)
     eq('(C) 🔴 [%s] %s: %s' % (_caso, _prov, _dice),
-       (_r['codigo'], _r['veredicto']), (0 if _esperado == 'al dia' else 1, dict(_AL_DIA, **{_prov: _esperado})))
+       (_r['codigo'], _r['veredicto']), (0, dict(_AL_DIA, **{_prov: _esperado})))
 eq('(A) el suelo son 26 h, las del vigilante viejo', _ns['SUELO_H'], 26)
 eq('(A) 🔴 el suelo NO salta sin ninguna prevista perdida, lleve las horas que lleve (el fin de semana de OSMA)',
    _ns['suelo_vencido'](_m('2026-11-20T07:16:00'), [], [], _m('2026-11-23T07:44:00')), False)
@@ -755,7 +772,7 @@ for _caso, _prov, _esperado, _dice in (
          'fallido: el domingo, sin aviso')):
     _r = correr(_caso)
     eq('(C) 🔴 [%s] %s: %s' % (_caso, _prov, _dice),
-       (_r['codigo'], _r['veredicto']), (0 if _esperado == 'al dia' else 1, dict(_AL_DIA, **{_prov: _esperado})))
+       (_r['codigo'], _r['veredicto']), (0, dict(_AL_DIA, **{_prov: _esperado})))
 
 # --- El tope de las «al dia»: 96 h sin ninguna aplicada es un dato viejo ------------
 print()
@@ -770,8 +787,8 @@ _r = correr('ocio_igual_jueves')
 eq('(C) 🔴 [ocio_igual_jueves] OcioStock con el mismo md5 tres dias (72,7 h): AL DIA',
    (_r['codigo'], _r['veredicto']['OCIOSTOCK']), (0, 'al dia'))
 _r = correr('ocio_igual_viernes')
-eq('(C) 🔴 [ocio_igual_viernes] …el cuarto dia (96,7 h sin ninguna aplicada): ROJO, SOLO OcioStock, UN Telegram',
-   (_r['codigo'], _r['veredicto'], _r['telegrams']), (1, dict(_AL_DIA, OCIOSTOCK='CADUCADO'), 1))
+eq('(C) 🔴 [ocio_igual_viernes] …el cuarto dia (96,7 h sin ninguna aplicada): CADUCADO, SOLO OcioStock, UN Telegram',
+   (_r['codigo'], _r['veredicto'], _r['telegrams']), (0, dict(_AL_DIA, OCIOSTOCK='CADUCADO'), 1))
 eq('(C) 🔴 [ocio_igual_viernes] con su texto propio, no el de «no lee»',
    ['OCIOSTOCK contesta, pero con el mismo contenido desde el 23-nov 09:13' in _r['texto'],
     '4 lectura(s) «al día» (la última, el 27-nov 09:12) y 0 intento(s) fallido(s)' in _r['texto'],
@@ -793,11 +810,11 @@ eq('(C) 🔴 [motivo_secreto] REPO PUBLICO: y no sale en el registro del run', '
 # --- La marca falla en abierto, y Telegram tiene que confirmar ---------------------
 print()
 _r = correr('marca_ilegible')
-eq('(C) 🔴 [marca_ilegible] FALLA EN ABIERTO: se avisa igual, ROJO, y el registro dice por que',
-   (_r['telegrams'], _r['codigo'], 'Se avisa IGUAL' in _r['registro']), (1, 1, True))
+eq('(C) 🔴 [marca_ilegible] FALLA EN ABIERTO: se avisa igual (VERDE), y el registro dice por que',
+   (_r['telegrams'], _r['codigo'], 'Se avisa IGUAL' in _r['registro']), (1, 0, True))
 _r = correr('marca_no_escribible')
-eq('(C) 🔴 [marca_no_escribible] el aviso sale igual, y se dice que se repetira',
-   (_r['telegrams'], 'no se pudo guardar la marca' in _r['registro'], _r['marca']), (1, True, None))
+eq('(C) 🔴 [marca_no_escribible] el aviso sale igual (VERDE), y se dice que se repetira',
+   (_r['codigo'], _r['telegrams'], 'no se pudo guardar la marca' in _r['registro'], _r['marca']), (0, 1, True, None))
 _r = correr('marca_vieja')
 eq('(C) 🔴 [marca_vieja] la marca de antes ({TCG: dia}) no calla el aviso, y se pasa al formato nuevo',
    (_r['telegrams'], _r['marca']), (1, {'TCG': {'desde': ULTIMA_BUENA_26.isoformat(), 'avisado_en': A_1455.isoformat()}}))
@@ -807,10 +824,20 @@ eq('(C) 🔴 [telegram_falla] si Telegram no contesta, la marca queda INTACTA y 
 _r = correr('telegram_400')
 eq('(C) 🔴 [telegram_400] si Telegram contesta 400, tampoco se apunta como avisado',
    (_r['telegrams'], _r['subidas'], _r['codigo'], 'HTTP 400' in _r['registro']), (1, 0, 1, True))
+_r = correr('recordatorio_telegram_falla')
+eq('(C) 🔴 [recordatorio_telegram_falla] tocaba el recordatorio y no sale: ROJO, y la marca sigue con el aviso de antes',
+   (_r['codigo'], _r['subidas'], _r['marca']), (1, 0, _marca_tcg(A_1455)))
+_r = correr('telegram_sin_claves')
+eq('(C) 🔴 [telegram_sin_claves] tocaba avisar y faltan las claves de Telegram: ROJO y la marca INTACTA',
+   (_r['codigo'], _r['telegrams'], _r['subidas'], _r['marca'], 'sin claves en este paso' in _r['registro']),
+   (1, 0, 0, None, True))
+_r = correr('sin_llave')
+eq('(C) 🔴 [sin_llave] sin la llave de servicio no mira nada: ROJO',
+   (_r['codigo'], _r['telegrams'], 'CENTINELA_NO_EJECUTADO' in _r['registro']), (1, 0, True))
 _r = correr('ensayo')
-eq('(C) 🔴 [ensayo] lee y lo dice, pero ni Telegram ni marca',
+eq('(C) 🔴 [ensayo] lee y lo dice, pero ni Telegram ni marca, y VERDE: no tenia que avisar',
    (_r['telegrams'], _r['subidas'], _r['codigo'], 'CENTINELA ENSAYO' in _r['registro'],
-    _r['veredicto']['TCG']), (0, 0, 1, True, 'CADUCADO'))
+    _r['veredicto']['TCG']), (0, 0, 0, True, 'CADUCADO'))
 
 # --- La base ------------------------------------------------------------------------
 print()
@@ -820,6 +847,18 @@ eq('(C) 🔴 [lectura_falla] la base no se lee: ROJO y UN Telegram (el vigilante
    (1, 1, True, True))
 eq('(C) 🔴 [lectura_falla] REPO PUBLICO: el registro da el TIPO del error, no su texto',
    ('RuntimeError' in _r['registro'], 'SECRETO-DE-LA-BASE' in _r['registro']), (True, False))
+eq('(C) 🔴 [lectura_falla] …y no poder leer no sale como un proveedor caducado, ni como OK',
+   ('CENTINELA_SIN_LECTURA' in _r['registro'], 'CENTINELA_CADUCADO' in _r['registro'],
+    'CENTINELA OK' in _r['registro']), (True, False, False))
+_r = correr('lectura_falla_ya_avisada')
+eq('(C) 🔴 [lectura_falla_ya_avisada] ya avisado hace 2 h: cero Telegram, pero SIGUE EN ROJO (no puede vigilar)',
+   (_r['codigo'], _r['telegrams'], '_LECTURA: ya avisado hace menos de 6 h' in _r['registro']), (1, 0, True))
+_r = correr('lectura_falla_noche')
+eq('(C) 🔴 [lectura_falla_noche] de noche no suena, pero ROJO', (_r['codigo'], _r['telegrams'], _r['subidas']), (1, 0, 0))
+_r = correr('lectura_parcial')
+eq('(C) 🔴 [lectura_parcial] TCG caducado y HEO que no se puede leer: UN Telegram con las dos cosas, y ROJO',
+   (_r['codigo'], _r['telegrams'], 'TCG no lee desde' in _r['texto'], 'no puede leer la base' in _r['texto'],
+    bool(re.search(r'^CENTINELA_CADUCADO: TCG$', _r['registro'], re.M))), (1, 1, True, True, True))
 _r = correr('lectura_vuelve')
 eq('(C) [lectura_vuelve] cuando vuelve a leer, se dice, y sale de la marca',
    (_r['codigo'], _r['telegrams'], 'vuelve a leer la base' in _r['texto'], _r['marca']), (0, 1, True, {}))
@@ -872,16 +911,16 @@ def _sin_al_dia(fn):
 
 
 _r = correr('tcg_26nov_1455', ruta=estropeado('plazo', _tres_pasadas))
-eq('(R) 🔴 con TRES lecturas perdidas en vez de dos, el caso real de las 14:55 sale VERDE (el banco lo caza)',
+eq('(R) 🔴 con TRES lecturas perdidas en vez de dos, el caso real de las 14:55 sale AL DIA (el banco lo caza)',
    (_r['codigo'], _r['veredicto']['TCG']), (0, 'al dia'))
 _r = correr('tcg_26nov_1445', ruta=estropeado('plazo', _sin_margen))
-eq('(R) 🔴 sin el margen, a las 14:45 ya saldria ROJO (el banco lo caza)', (_r['codigo'], _r['veredicto']['TCG']),
-   (1, 'CADUCADO'))
+eq('(R) 🔴 sin el margen, a las 14:45 ya saldria CADUCADO (el banco lo caza)', (_r['codigo'], _r['veredicto']['TCG']),
+   (0, 'CADUCADO'))
 _r = correr('tcg_al_dia_medio', ruta=estropeado('es_al_dia', _sin_al_dia))
 eq('(R) 🔴 sin contar las «al dia», la de en medio daria un aviso falso (el banco lo caza)',
-   (_r['codigo'], _r['veredicto']['TCG']), (1, 'CADUCADO'))
+   (_r['codigo'], _r['veredicto']['TCG']), (0, 'CADUCADO'))
 _r = correr('ocio_d1_1155', ruta=estropeado('suelo_vencido', _sin_al_dia))
-eq('(R) 🔴 sin el suelo de 26 h, OcioStock el dia siguiente a las 11:55 sale VERDE (el banco lo caza)',
+eq('(R) 🔴 sin el suelo de 26 h, OcioStock el dia siguiente a las 11:55 sale AL DIA (el banco lo caza)',
    (_r['codigo'], _r['veredicto']['OCIOSTOCK']), (0, 'al dia'))
 def _siempre_vale(fn):
     """`al_dia_vale` siempre cierto: el tope de 96 h desaparece."""
@@ -899,14 +938,40 @@ def _sin_intentos(fn):
 
 
 _r = correr('dbline_sabado_fallidas_domingo_0755', ruta=estropeado('suelo_vencido', _sin_intentos))
-eq('(R) 🔴 sin la rama de los intentos fallidos, DBLine muerto el viernes sale VERDE el domingo (el banco lo caza)',
+eq('(R) 🔴 sin la rama de los intentos fallidos, DBLine muerto el viernes sale AL DIA el domingo (el banco lo caza)',
    (_r['codigo'], _r['veredicto']['DBLINE']), (0, 'al dia'))
 _r = correr('ocio_igual_viernes', ruta=estropeado('al_dia_vale', _siempre_vale))
-eq('(R) 🔴 sin el tope de 96 h, OcioStock con el mismo md5 cuatro dias sale VERDE (el banco lo caza)',
+eq('(R) 🔴 sin el tope de 96 h, OcioStock con el mismo md5 cuatro dias sale AL DIA (el banco lo caza)',
    (_r['codigo'], _r['veredicto']['OCIOSTOCK']), (0, 'al dia'))
+
+
+def _caducado_es_rojo(fn):
+    """La regla de antes del 28-dic-2026: `codigo` sale de lo caducado, no del error de lectura."""
+    for nodo in ast.walk(fn):
+        if isinstance(nodo, ast.Assign) and ast.unparse(nodo.targets[0]) == 'codigo':
+            nodo.value = ast.parse('1 if caducados or error is not None else 0', mode='eval').body
+            return True
+    return False
+
+
+def _telegram_mudo_verde(fn):
+    """El `return 1` de «Telegram no lo confirma» pasa a `return codigo`."""
+    for nodo in ast.walk(fn):
+        if isinstance(nodo, ast.If) and ast.unparse(nodo.test) == 'not ok':
+            nodo.body[-1] = ast.Return(value=ast.Name(id='codigo', ctx=ast.Load()))
+            return True
+    return False
+
+
+_rota = estropeado('main', _caducado_es_rojo)
+eq('(R) 🔴 con «caducado = rojo», avisado o ya avisado saldrian en ROJO, un correo por hora (el banco lo caza)',
+   [correr(c, ruta=_rota)['codigo'] for c in ('tcg_26nov_1455', 'tcg_26nov_1655_ya_avisado')], [1, 1])
+_r = correr('telegram_falla', ruta=estropeado('main', _telegram_mudo_verde))
+eq('(R) 🔴 si un Telegram que no sale devolviera el codigo normal, seria un VERDE mudo (el banco lo caza)',
+   (_r['codigo'], _r['telegrams'], _r['veredicto']['TCG']), (0, 0, 'CADUCADO'))
 _r = correr('tcg_26nov_1455', ruta=estropeado('plazo', lambda fn: True))
-eq('(R) …y la copia SIN estropear (control) da lo mismo que el original: ROJO por TCG',
-   (_r['codigo'], _r['veredicto']), (1, dict(_AL_DIA, TCG='CADUCADO')))
+eq('(R) …y la copia SIN estropear (control) da lo mismo que el original: CADUCADO, SOLO TCG',
+   (_r['codigo'], _r['veredicto']), (0, dict(_AL_DIA, TCG='CADUCADO')))
 
 # ---------------------------------------------------------------------------
 print()

@@ -103,8 +103,14 @@
 # ENSAYO: con CENTINELA_ENSAYO=si (input `ensayo` del workflow) lee la base y escribe el
 # informe, pero ni manda Telegram ni toca la marca.
 #
-# El run sale en ROJO mientras haya algo caducado o la base no se pueda leer: lo que se
-# dosifica es el movil, no el registro.
+# 🔴 EL ROJO DEL RUN ES DEL VIGILANTE, NO DE LOS PROVEEDORES (Fernando, 28-dic-2026). GitHub
+#    manda un correo por cada run en rojo: con «caducado = rojo», un proveedor caido era un
+#    correo por hora aunque el Telegram ya hubiera salido. Un proveedor caducado se cuenta por
+#    Telegram y en la linea CENTINELA_CADUCADO del registro, y el run sale en VERDE si el
+#    vigilante ha hecho lo suyo: lo ha enviado, no tocaba repetirlo todavia, es de noche y
+#    espera a la mañana, o es un ensayo. Sale en ROJO cuando NO ha podido vigilar o avisar:
+#    la base no se lee (entera o la de un proveedor), falta la llave de servicio, tocaba
+#    enviar y Telegram no lo confirma o faltan sus claves, o cualquier excepcion.
 #
 # Variables de entorno: SUPABASE_URL, SUPABASE_SERVICE_KEY, TELEGRAM_TOKEN,
 # TELEGRAM_CHAT_ID y, opcional, CENTINELA_ENSAYO.
@@ -568,15 +574,21 @@ def main():
     estados[LECTURA] = {'caducado': error is not None, 'ultima_buena': None,
                         'error': None if error is None else '%s: %s' % (type(error).__name__, error)}
 
-    caducados = sorted(p for p, d in estados.items() if d['caducado'])
-    codigo = 1 if caducados else 0
-    print('CENTINELA_CADUCADO: ' + ', '.join(caducados) if caducados
-          else 'CENTINELA OK: los %d proveedores con horario leen dentro de su plazo.'
-               % (len(estados) - 1))
+    # 🔴 Un proveedor caducado NO pone el run en rojo: de eso avisa el Telegram. Que la base no
+    #    se lea, si: es el vigilante el que falla. Los otros rojos, abajo, al enviar.
+    caducados = sorted(p for p, d in estados.items() if d['caducado'] and p != LECTURA)
+    codigo = 0 if error is None else 1
+    if caducados:
+        print('CENTINELA_CADUCADO: ' + ', '.join(caducados))
+    if error is not None:
+        print('CENTINELA_SIN_LECTURA: la base no se ha podido leer (entera o en parte): run en ROJO.')
+    elif not caducados:
+        print('CENTINELA OK: los %d proveedores con horario leen dentro de su plazo.'
+              % (len(estados) - 1))
 
     marca, marca_leida = leer_marca(sb)
     evs = eventos(estados, marca, ahora, RECORDATORIO_H)
-    for p in caducados:
+    for p in caducados + ([LECTURA] if error is not None else []):
         if not any(prov == p for _t, prov in evs):
             print('  %s: ya avisado hace menos de %d h (no se repite el Telegram)' % (p, RECORDATORIO_H))
     if not evs:

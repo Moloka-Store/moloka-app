@@ -5,8 +5,12 @@
 # QUE HACE: lanza centinela_escaner.py, que mira si cada proveedor con horario en
 # disp_parametros (TCG, HEO, DBLine, OcioStock, OSMA) ha perdido las dos ultimas lecturas
 # previstas de su horario, y avisa por TELEGRAM: al caducar, un recordatorio cada 6 h
-# como mucho mientras siga, y al volver a leer. Sale en ROJO mientras algo este caducado.
-# La regla y su porque, en la cabecera del .py.
+# como mucho mientras siga, y al volver a leer. La regla y su porque, en la cabecera del .py.
+#
+# EL ROJO ES DEL VIGILANTE, NO DE LOS PROVEEDORES (Fernando, 28-dic-2026): cada run en rojo es
+#   un correo de GitHub, asi que un proveedor caducado sale en VERDE con su Telegram y su linea
+#   CENTINELA_CADUCADO. En ROJO, solo si no ha podido vigilar o avisar: la base no se lee,
+#   faltan claves, Telegram no confirma un envio que tocaba, o una excepcion.
 #
 # >>> EL RELOJ ES CRON-JOB.ORG, NO ESTE FICHERO <<<  Como las pasadas: el `schedule:` de
 #     GitHub llega horas tarde en esta cuenta (medido del 17 al 27-nov-2026: dos vueltas al
