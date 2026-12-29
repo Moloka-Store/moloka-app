@@ -54,6 +54,12 @@ QUE HACE, EN ORDEN:
      nov_pasada.valoracion_* y el run acaba en ROJO al final. Y el VIGIA DE LA MARCA: si la seleccion cuenta
      productos con una marca parecida a 'Funko' y distinta (HEO ha cambiado la grafia), rojo al final.
 
+🆕 UN CORTE DEL SERVIDOR DE HEO NO SALE EN ROJO (29-dic-2026; que cuenta como corte, en escaner2_corte.py): si la descarga
+   llega incompleta porque HEO no contesta, corta o responde 5xx (o contesta todo y da menos de lo que declara), la pasada
+   queda 'fallida' con su motivo, como siempre, y el run sale en VERDE (CORTE_DEL_PROVEEDOR); si se repite, avisa el
+   vigilante (centinela_escaner.py). La heredada se traga lo que contesta HEO: lo apunta `_Vigia`, y con ello se separa un corte de
+   una clave rechazada (`es_corte_de_heo`). Todo lo demas, en ROJO a la primera, como hasta ahora.
+
 🔒 NO TOCA NADA DEL ESCANER VIEJO NI DEL ESCANER 2: ni `escaner_memoria`, ni `escaner_resultados`, ni
    `reglas_director`, ni `escaner2_*`, ni `productos`. Solo `disp_pasada`, `disp_lectura`, la funcion
    `disp_aplicar_pasada` y, para LEER su tolerancia, `disp_parametros`; y, para las novedades, la
@@ -71,6 +77,8 @@ import os
 import sys
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
+
+import escaner2_corte as corte
 
 PROVEEDOR = 'HEO'
 LOTE = 500
@@ -101,6 +109,67 @@ class DescargaCortada(RuntimeError):
     """Uno de los tres endpoints de HEO no llego entero: la pasada no se aplica."""
 
 
+class _Vigia:
+    """Lo que contesta HEO a CADA peticion, que la descarga heredada se traga: reintenta 5 veces cada pagina y, si no llega,
+    deja de paginar sin error, sea un 502 o una clave rechazada. `respuestas`: el codigo HTTP de cada una, 'corte' (fallo de
+    red) u 'otro' (cualquier otro error). `perdidas`: (endpoint, desde, hasta) de cada pagina que no llego, con sus respuestas."""
+
+    def __init__(self):
+        self.respuestas, self.perdidas, self.endpoint = [], [], None
+
+    def pedir(self, get, *a, **k):
+        try:
+            r = get(*a, **k)
+        except Exception as ex:
+            self.respuestas.append('corte' if corte.de_red(ex) else 'otro')
+            raise
+        self.respuestas.append(r.status_code)
+        return r
+
+    def pagina(self, get, url, page):
+        desde = len(self.respuestas)
+        datos = get(url, page)
+        if not datos:
+            self.perdidas.append((self.endpoint, desde, len(self.respuestas)))
+        return datos
+
+    def cortes(self):
+        """Los endpoints con una pagina perdida, o None si alguna se perdio por algo que NO es un corte. Cada pagina perdida
+        tiene que tener al menos un corte (fallo de red o 5xx), y lo demas solo puede ser un 401 o un 403 SUELTO: HEO los cuela
+        en medio de una racha de 502 con la clave buena (6 de 32 descargas malas, nov y dic-2026). Que la clave es buena lo dice
+        un 200 POSTERIOR; sin el, rojo."""
+        def es_corte(x):
+            return x == 'corte' or corte.http(x)
+        for _endpoint, desde, hasta in self.perdidas:
+            intentos = self.respuestas[desde:hasta]
+            clave_buena = 200 in self.respuestas[hasta:]
+            if not any(es_corte(x) for x in intentos) or not all(
+                    es_corte(x) or (x in (401, 403) and clave_buena) for x in intentos):
+                return None
+        return {endpoint for endpoint, _d, _h in self.perdidas}
+
+
+ENDPOINT_DE = {'productos': 'catalog/products', 'precios': 'catalog/prices', 'disponibilidades': 'catalog/availabilities'}
+
+
+def es_corte_de_heo(dp, rec, tolerancia, vigia):
+    """True si a una descarga que `dp.descarga_cortada` no da por entera le falta algo SOLO por un corte de HEO: en cada endpoint
+    que no cuadra, o se perdio una pagina por un corte (`_Vigia.cortes`), o contestaron todas y llego de MENOS. Que llegue de
+    mas, que no llegue NINGUNO o que falte un recuento, sin haberse perdido nada, no es un corte: HEO ha cambiado su respuesta."""
+    cortados = vigia.cortes()
+    if cortados is None or rec.get('n_sin_gtin') is None or rec.get('n_duplicados') is None:
+        return False
+    for nombre, declarado, llego in dp.ENDPOINTS:
+        if ENDPOINT_DE[nombre] in cortados:
+            continue
+        n_declarado, n_llego = rec.get(declarado), rec.get(llego)
+        if n_declarado is None or not n_llego:
+            return False
+        if n_llego - (rec['n_duplicados'] if nombre == 'productos' else 0) > n_declarado + tolerancia:
+            return False
+    return True
+
+
 class _Eco(io.TextIOBase):
     """Deja pasar lo que se imprime Y se lo guarda: descargar_catalogo_heo dice lo que HEO declara, lo
     que se bajo y lo que tiro sin GTIN SOLO en su log (la misma pieza que el barrido)."""
@@ -121,23 +190,35 @@ def _ahora():
     return datetime.now(timezone.utc).isoformat()
 
 
-def _descargar_con_crudos(hd, eco):
+def _descargar_con_crudos(hd, eco, vigia):
     """`descargar_catalogo_heo(con_chase=True)` tal cual, pero quedandose con lo que devuelve `_paginar`
     para cada endpoint. La heredada busca `_paginar` en su modulo cada vez que la llama: se cambia ahi
-    por una que guarda y llama a la de verdad, y se deja como estaba pase lo que pase."""
+    por una que guarda y llama a la de verdad, y se deja como estaba pase lo que pase. (29-dic-2026) Lo mismo con su `_get` y
+    con el `requests` que ve su modulo, para que `vigia` apunte lo que contesta HEO."""
     crudos = {}
-    paginar = hd._paginar
+    paginar, get, requests = hd._paginar, hd._get, hd.requests
 
     def _paginar_que_guarda(endpoint, max_paginas=None):
+        vigia.endpoint = endpoint
         crudos[endpoint] = lista = paginar(endpoint, max_paginas)
         return lista
 
+    class _RequestsVigilado:
+        def __getattr__(self, nombre):
+            return getattr(requests, nombre)
+
+        def get(self, *a, **k):
+            return vigia.pedir(requests.get, *a, **k)
+
     hd._paginar = _paginar_que_guarda
+    hd._get = lambda url, page: vigia.pagina(get, url, page)
+    hd.requests = _RequestsVigilado()
     try:
         with redirect_stdout(eco):
             filas_heo, chase = hd.descargar_catalogo_heo(con_chase=True)
     finally:
         hd._paginar = paginar
+        hd._get, hd.requests = get, requests
     return filas_heo, chase, crudos
 
 
@@ -243,8 +324,8 @@ def main():
         # 1 · El catalogo, con la MISMA funcion que el barrido (import tardio: lee HEO_USER al cargar),
         #     y las listas crudas de precios y disponibilidades, cogidas al paso.
         import escaner2_heredado_descarga as hd
-        eco = _Eco(sys.stdout)
-        filas_heo, chase, crudos = _descargar_con_crudos(hd, eco)
+        eco, vigia = _Eco(sys.stdout), _Vigia()
+        filas_heo, chase, crudos = _descargar_con_crudos(hd, eco, vigia)
         rec = dp.recuentos_del_log(''.join(eco.trozos))
         # Los repetidos de cada listado y el sin GTIN contado UNA vez (el log cuenta cada copia), antes
         # de guardar nada: la pasada lleva los buenos también si acaba fallida (revisión de Cowork).
@@ -266,7 +347,8 @@ def main():
             raise dp.LecturaInvalida(' · '.join(problemas))
         cortada = dp.descarga_cortada(rec, tolerancia)
         if cortada:
-            raise DescargaCortada('descarga cortada, no se aplica: ' + ' · '.join(cortada))
+            raise corte.marcar(DescargaCortada('descarga cortada, no se aplica: ' + ' · '.join(cortada)),
+                               es_corte_de_heo(dp, rec, tolerancia, vigia))
         con_precio, con_disponibilidad = dp.listas_de_los_crudos(crudos, rec)
 
         # 2 · Las filas, con las reglas del escaner 2. Todas las marcas, disponibles y no, y marcadas
@@ -310,6 +392,10 @@ def main():
     except Exception as ex:
         motivo = f'{type(ex).__name__}: {ex}'
         _cerrar_fallida(pasada, motivo)
+        if corte.es(ex):
+            print(f"DISPONIBILIDAD_NO_APLICADA: pasada {pasada} fallida: {motivo[:500]}")
+            corte.sin_rojo(PROVEEDOR, pasada)
+            return
         abortar(f'pasada {pasada} fallida: {motivo[:500]}')
 
     # 5 · Lo que vale es lo que hay en la base.

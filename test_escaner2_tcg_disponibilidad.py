@@ -72,6 +72,7 @@ _dl = _fuente.split('# ── (D) El listado')[1].split('\n', 1)[1].split('U = '
 exec(compile(_dl, 'test_escaner2_tcg.py', 'exec'), _ns)
 tarjeta = _ns['tarjeta']
 
+import escaner2_corte_banco as cb  # noqa: E402
 import escaner2_novedades as nv  # noqa: E402
 import escaner2_tcg_disponibilidad as prog  # noqa: E402
 import escaner2_tcg_web as tw  # noqa: E402
@@ -463,9 +464,9 @@ telegramas.clear()
 base = Base()
 web = Web(catalogo(), FICHAS, login=500)
 codigo, reg = correr(base, web)
-eq('C11 un 500 en el login: fallida, ROJO, ni Excel ni fichas, Telegram',
+eq('C11 un 500 en el login: fallida, ni Excel ni fichas (y desde el 29-dic-2026 en VERDE y sin Telegram: es un corte, ver (CP))',
    (codigo, base.pasadas()[0]['estado'], tw.EXCEL_URL in [u for m, u in web.pedidas], web.fichas_pedidas(), len(telegramas)),
-   (1, 'fallida', False, [], 1))
+   (0, 'fallida', False, [], 0))
 eq('C12 el motivo dice el código de cada página de login',
    base.pasadas()[0]['motivo'].endswith('(iniciar-sesion: HTTP 500; mi-cuenta: HTTP 500)'), True)
 limpio('C13', reg)
@@ -547,7 +548,7 @@ limpio('C18', reg)
 # ── (P) Otra máquina (19-nov-2026) ───────────────────────────────────────────────────────
 # La pagina anti-robots («One moment, please...») sale a ALGUNAS maquinas: en los intentos 1 y 2 la pasada queda
 # 'fallida', el run VERDE y sin Telegram, y deja al workflow la marca para lanzar el siguiente en otra maquina. En el 3,
-# rojo y Telegram (C14-C18). Cualquier otro bloqueo, a la primera (C8, C11).
+# rojo y Telegram (C14-C18). Cualquier otro bloqueo, a la primera (C8).
 PARED = ('<html><head><title>One moment, please...</title></head><body><p>Please wait while your request is being '
          'verified...</p><script>var x=1;</script></body></html>')
 
@@ -1440,6 +1441,157 @@ g.pedir = lambda *a, **k: (lambda r: (r.headers.update(Date='no es una fecha'), 
 codigo, reg = correr_oficina(base, web, g)
 eq('TO37b …y si la trae pero no se entiende, igual', (codigo, base.pasadas(), 'TCG_SIN_EDAD' in reg), (1, [], True))
 eq('TO38 el desfase que se consiente: 5 min', prog.DESFASE_MAX_MIN, 5)
+
+
+
+# ── (CP) (29-dic-2026) UN CORTE DEL PROVEEDOR NO SALE EN ROJO ──────────────────────────────────────────────────────────
+#    Un fallo de red o un 5xx antes de tener la foto: VERDE y sin Telegram, la pasada 'fallida' con su motivo. Los bloqueos (403,
+#    429, 503, anti-robots), la clave que no entra, el certificado y lo que no se entiende: ROJO y su Telegram a la primera. La
+#    base y una pasada que no se puede cerrar: ROJO (sin Telegram, como siempre). Y una parada del lector de tramos, con la pasada ya aplicada, tambien (el vigilante no la ve).
+class WebCorte(Web):
+    """La web de siempre, menos en `cortes`: [(metodo, trozo de la URL, un codigo HTTP o un error)]."""
+
+    def __init__(self, *cortes, **k):
+        k.setdefault('funko', LISTADO_J)
+        super().__init__(cat_j(), FICHAS_J, **k)
+        self.cortes = cortes
+
+    def _corte(self, metodo, url):
+        for m, trozo, que in self.cortes:
+            if m == metodo and trozo in url:
+                self.pedidas.append((metodo, url))
+                if isinstance(que, int):
+                    return _Resp(que, 'error')
+                if isinstance(que, str):
+                    return _Resp(200, que)
+                raise que
+        return None
+
+    def get(self, url, **k):
+        return self._corte('GET', url) or super().get(url, **k)
+
+    def post(self, url, data=None, **k):
+        return self._corte('POST', url) or super().post(url, data=data, **k)
+
+
+def _curl(codigo):
+    return cb.CURL.CurlError('curl: (%d) %s' % (codigo, tw.EXCEL_URL), codigo)
+
+
+LOGIN_1, FICHA_FB = '/es/iniciar-sesion', UJ['FB']
+
+
+def cortes_tcg(p, w, decir):
+    """Los casos con el programa `p` (o un mutante) y la web `w`."""
+    def una(nombre, codigo, palabra, web, base=None, env=None, estado='fallida', avisos=None):
+        telegramas.clear()
+        base = base or base_j()
+        salida = io.StringIO()
+        with cb.librerias(), contextlib.redirect_stdout(salida):
+            try:
+                cod = p.principal([], env=dict(ENV, **(env or {})), sb=base, sesion=web, dormir=lambda s: None)
+            except SystemExit as ex:
+                cod = ex.code
+            except Exception as ex:  # noqa: BLE001 — el programa, lanzado de verdad, sale con 1 (su `__main__`)
+                cod = 'lanza ' + type(ex).__name__
+        out, pas = salida.getvalue(), base.pasadas()[0]
+        decir('(CP) %s: %s, la pasada %s con su motivo y nada aplicado' % (nombre, 'ROJO' if codigo else 'VERDE', estado),
+              (cod, pas['estado'], palabra in (pas.get('motivo') or ''), [n for n, _p in base.rpcs], 'CORTE_DEL_PROVEEDOR' in out),
+              (codigo, estado, True, [], codigo == 0))
+        avisos = (1 if codigo else 0) if avisos is None else avisos
+        decir('(CP) %s: %s' % (nombre, 'manda su Telegram' if avisos else 'sin Telegram'), len(telegramas), avisos)
+        decir('(CP) %s: el registro no suelta datos' % nombre, [x for x in PROHIBIDO if x in out], [])
+        return base
+
+    for donde, metodo, trozo in (('la página de login', 'GET', LOGIN_1), ('el Excel', 'GET', tw.EXCEL_URL),
+                                 ('el listado de Funko', 'POST', tw.FILTRO_URL), ('una ficha de Funko', 'GET', FICHA_FB)):
+        una('%s: agota el tiempo' % donde, 0, 'fallo de red (CurlError)', WebCorte((metodo, trozo, _curl(28))))
+        for c in (403, 429, 503):
+            una('%s: el %d sigue siendo un bloqueo' % (donde, c), 1, 'HTTP %d' % c, WebCorte((metodo, trozo, c)))
+        if donde != 'la página de login':
+            una('%s: un 502' % donde, 0, 'HTTP 502', WebCorte((metodo, trozo, 502)))
+    una('las dos páginas de login: un 502', 0, 'mi-cuenta: HTTP 502', WebCorte(login=502))
+    una('un 502 en una página de login y un 404 en la otra', 1, 'HTTP 404', WebCorte(('GET', LOGIN_1, 502), login=404))
+    una('un 502 en una página de login y la anti-robots en la otra', 1, 'One moment',
+        WebCorte(('GET', LOGIN_1, 502), ('GET', '/es/mi-cuenta', PARED)))
+    una('la clave no entra', 1, 'no da la sesión por abierta', WebCorte(), env={'TCG_PASS': 'otra'})
+    una('el certificado no valida', 1, 'fallo de red', WebCorte(('GET', LOGIN_1, _curl(60))))
+    una('un error desconocido al pedir', 1, 'fallo de red', WebCorte(('GET', LOGIN_1, ValueError('x'))))
+    una('el Excel es una página', 1, 'no llega un .xlsx (HTTP 200', WebCorte(('GET', tw.EXCEL_URL, '<html></html>')))
+    una('el listado no se entiende', 1, 'antes de la foto', WebCorte(('POST', tw.FILTRO_URL, '<html></html>')))
+    for nombre, error in cb.errores_de_la_base():
+        una(nombre, 1, type(error).__name__, WebCorte(), cb.falla(base_j(), 'disp_lectura', 'insert', error),
+            avisos=0)
+    una('un corte y la pasada no se puede cerrar', 'lanza RuntimeError', '', WebCorte(('GET', tw.EXCEL_URL, 502)),
+        cb.no_se_cierra(base_j()), estado='leyendo', avisos=0)
+    una('desde la oficina, un corte', 0, 'HTTP 502', WebCorte(('GET', tw.EXCEL_URL, 502)))
+
+
+cortes_tcg(prog, tw, eq)
+# El lector de tramos, tras la pasada aplicada: un corte ahi SIGUE en rojo y avisando (la pasada es buena: el vigilante no lo ve).
+telegramas.clear()
+base = Base()
+with cb.librerias():
+    codigo, reg = correr(base, type('W', (WebCorte,), {'__init__': lambda s: (Web.__init__(s, catalogo(), FICHAS), setattr(
+        s, 'cortes', [('GET', SLUG % EANS['B'].lower(), _curl(28))]))[0]})())
+eq('(CP) un corte en el lector de tramos, con la pasada ya aplicada: ROJO y Telegram, como siempre',
+   (codigo, base.pasadas()[0]['estado'], 'TCG_TRAMOS_PARADO' in reg, 'CORTE_DEL_PROVEEDOR' in reg, len(telegramas)),
+   (1, 'aplicada', True, False, 1))
+# Con MAQUINA=oficina (la lectura de laborables), el mismo verde.
+base = base_j()
+with cb.librerias():
+    codigo, reg = correr_oficina(base, WebCorte(('GET', tw.EXCEL_URL, 502)), GitHub(hace_min=1))
+eq('(CP) desde la oficina, un corte: VERDE y la pasada fallida', (codigo, base.pasadas()[0]['estado'],
+                                                                 'CORTE_DEL_PROVEEDOR' in reg), (0, 'fallida', True))
+for nombre, que in (('agota el tiempo', _curl(28)), ('502', 502)):
+    telegramas.clear()
+    base = base_j()
+    with cb.librerias(), contextlib.redirect_stdout(io.StringIO()) as _s:
+        r = prog.pasada(base, tw.Web(WebCorte(('GET', tw.EXCEL_URL, que)), dormir=lambda s: None), '777', USUARIO, CLAVE,
+                        prog._ahora(), guarda=epd.GuardaPro(base, 'TCG'))
+    eq('(CP) 🔴 el Escaneo PRO, con un corte (%s): igual que siempre (código 1, fallida, sin Telegram ni la línea del verde)' % nombre,
+       (r[:4], base.pasadas()[0]['estado'], telegramas, 'CORTE_DEL_PROVEEDOR' in _s.getvalue()),
+       ((1, 'fallida', None, None), 'fallida', [], False))
+
+
+def _con_programa(ruta, decir):
+    cortes_tcg(_cargar(ruta), tw, decir)
+
+
+def _con_web(ruta, decir):
+    antes = sys.modules['escaner2_tcg_web']
+    sys.modules['escaner2_tcg_web'] = _cargar(ruta)
+    try:
+        cortes_tcg(prog, tw, decir)
+    finally:
+        sys.modules['escaner2_tcg_web'] = antes
+
+
+def _cargar(ruta):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('mutante_tcg', ruta)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+cb.mutantes(prog.__file__, [
+    ('el rojo de antes', 'if corte.es(ex) and not guarda:', 'if False:', 'el Excel: un 502'),
+    ('todo es un corte', 'if corte.es(ex) and not guarda:', 'if not guarda:', 'la clave no entra'),
+    ('sin la marca antes de la foto', "bloqueo=True), corte.es(ex)) from None\n        print", "bloqueo=True), False) from None\n        print",
+     'el listado de Funko: un 502'),
+    ('el corte vuelve a mandar Telegram', "return corte.sin_rojo('TCG', pid)", "avisar('x')\n            return corte.sin_rojo('TCG', pid)",
+     'el Excel: un 502: sin Telegram'),
+    ('un bloqueo deja de mandar Telegram', "if ex.bloqueo and not getattr(guarda, 'sin_telegram', False):", 'if False:',
+     'el Excel: el 403 sigue siendo un bloqueo: manda su Telegram'),
+], _con_programa, eq)
+cb.mutantes(tw.__file__, [
+    ('todo fallo de red es un corte', 'corte.de_red(ex)', 'True', 'el certificado no valida'),
+    ('ningún fallo de red es un corte', 'corte.de_red(ex)', 'False', 'el Excel: agota el tiempo'),
+    ('basta un 5xx en una página de login', 'all(corte.http(c) for c in codigos)', 'any(corte.http(c) for c in codigos)',
+     'un 502 en una página de login y un 404'),
+    ('el 503 deja de ser un bloqueo', 'if codigo in (403, 429, 503):', 'if codigo in (403, 429):', 'el Excel: el 503 sigue'),
+], _con_web, eq)
 
 print()
 print('TODO OK' if not fallos else 'FALLOS: %d (%s)' % (len(fallos), ', '.join(fallos)))

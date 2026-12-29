@@ -49,6 +49,8 @@ from datetime import datetime, timedelta, timezone
 import openpyxl
 import yaml
 
+import escaner2_corte_banco as cb
+
 RAIZ = os.path.dirname(os.path.abspath(__file__))
 PROGRAMA = os.path.join(RAIZ, 'escaner2_osma_disponibilidad.py')
 WORKFLOW = os.path.join(RAIZ, '.github', 'workflows', 'escaner2-osma-disponibilidad.yml')
@@ -175,7 +177,8 @@ class _Resp:
 class Web:
     """La web de OSMA de mentira: apunta cada llamada y responde segun el escenario."""
 
-    def __init__(self, entrada_ok=True, pagina='buena', fichero=None, estado_fichero=200, error_red=False):
+    def __init__(self, entrada_ok=True, pagina='buena', fichero=None, estado_fichero=200, error_red=False, corte=None):
+        self.corte = corte or {}   # (CP) {(metodo, ruta): un codigo HTTP o la clase de un error de red}
         self.entrada_ok, self.pagina, self.estado_fichero, self.error_red = entrada_ok, pagina, estado_fichero, error_red
         self.fichero = xlsx() if fichero is None else fichero
         self.llamadas = []
@@ -183,6 +186,11 @@ class Web:
     def responder(self, metodo, url, datos):
         self.llamadas.append((metodo, url, datos))
         ruta = url.replace(WEB, '')
+        if (metodo, ruta) in self.corte:
+            c = self.corte[(metodo, ruta)]
+            if isinstance(c, int):
+                return _Resp(url, c, f'<pre>{CUERPO_ERROR}</pre>')
+            raise c(f'HTTPSConnectionPool: {url} ({CUERPO_ERROR})')
         if ruta == '/en/account/login' and metodo == 'GET':
             return _Resp(url, 200, f'<form>{HTML_SECRETO}</form>')
         if ruta == '/en/account/login' and metodo == 'POST':
@@ -195,7 +203,7 @@ class Web:
             return _Resp(url, 200, PAGINAS['carpeta_buena'])
         if ruta.startswith('/en/downloads/file/'):
             if self.error_red:
-                raise ConnectionError(f'HTTPSConnectionPool: Max retries exceeded with url: {url} ({CUERPO_ERROR})')
+                raise cb.REQ.ConnectionError(f'HTTPSConnectionPool: Max retries exceeded with url: {url} ({CUERPO_ERROR})')
             if self.estado_fichero != 200:
                 return _Resp(url, self.estado_fichero, f'<pre>{CUERPO_ERROR} {HTML_SECRETO}</pre>')
             return _Resp(url, 200, '', self.fichero)
@@ -493,8 +501,7 @@ def comprobar(programa, decir):
          'OSMA no ha regenerado el fichero'),
         ('lo bajado no es un xlsx', Web(fichero=b'<html>' + HTML_SECRETO.encode() + b'</html>'), Base(), 'fallida',
          'no es un xlsx'),
-        ('la descarga da 500', Web(estado_fichero=500), Base(), 'fallida', 'respondió 500'),
-        ('la red cae al bajar', Web(error_red=True), Base(), 'fallida', 'ConnectionError'),
+        ('la descarga da 403', Web(estado_fichero=403), Base(), 'fallida', 'respondió 403'),
         ('la base rechaza una fila', Web(), Base(falla_lectura=True), 'fallida', 'RuntimeError'),
     ]
     g = runpy.run_path(programa, run_name='osma_banco')
@@ -831,6 +838,58 @@ r, b, out = conf_osma('2026-10-11T17:00:00', '2026-10-09T05:17:00', '2026-10-09T
 eq('PD8 🔴 OSMA: un fichero que no es el de la copia no confirma', (r.confirma, 'ni es el mismo' in (r.por_que or '')),
    (None, True))
 eq('PD9 el registro no suelta datos', [x for x in (USUARIO, CLAVE, ID_FICHERO) if x in out], [])
+
+
+# ── (CP) (29-dic-2026) UN CORTE DEL PROVEEDOR NO SALE EN ROJO ──────────────────────────────────────────────────────────
+#    Tiempo agotado, conexion caida o 5xx en cualquiera de sus peticiones antes de tener el Excel: VERDE, la pasada 'fallida' con
+#    su motivo. La clave rechazada, un 4xx, el certificado, la base y una pasada que no se puede cerrar: ROJO.
+ENTRADA, DESCARGAS, EL_FICHERO = '/en/account/login', '/en/downloads', '/en/downloads/file/' + ID_FICHERO
+
+
+def cortes(programa, decir):
+    def una(nombre, codigo, estado, palabra, web=None, base=None):
+        with cb.librerias():
+            cod, out, b, _w, _s, _c = correr(programa, web=web, base=base)
+        p = next(iter(b.pasadas.values()))
+        decir('(CP) %s: %s, la pasada %s con su motivo y nada aplicado' % (nombre, 'ROJO' if codigo else 'VERDE', estado),
+              (cod, p.get('estado'), palabra in (p.get('motivo') or ''), b.rpcs, b.lectura, b.subidas,
+               'CORTE_DEL_PROVEEDOR' in out),
+              (codigo, estado, True, [], [], [], codigo == 0))
+        decir('(CP) %s: el registro no suelta datos' % nombre,
+              [c for c in (USUARIO, CLAVE, COOKIE, HTML_SECRETO, CUERPO_ERROR, ID_FICHERO) if c in out], [])
+
+    for donde, clave in (('la entrada', ('GET', ENTRADA)), ('el envío de la clave', ('POST', ENTRADA)),
+                         ('la página de descargas', ('GET', DESCARGAS)), ('el fichero', ('GET', EL_FICHERO))):
+        una('%s responde 502' % donde, 0, 'fallida', '502', Web(corte={clave: 502}))
+        una('%s responde 403' % donde, 1, 'fallida', '403', Web(corte={clave: 403}))
+        una('%s agota el tiempo' % donde, 0, 'fallida', 'ReadTimeout: ', Web(corte={clave: cb.REQ.ReadTimeout}))
+    una('la carpeta responde 503', 0, 'fallida', '503', Web(pagina='carpetas', corte={('GET', '/en/downloads/album/c0ffee'): 503}))
+    una('la conexión se cae al bajar', 0, 'fallida', 'ConnectionError: ', Web(error_red=True))
+    una('el certificado no valida', 1, 'fallida', 'SSLError', Web(corte={('GET', ENTRADA): cb.REQ.SSLError}))
+    una('la clave no entra', 1, 'fallida', 'entrada rechazada', Web(entrada_ok=False))
+    una('lo bajado no es un xlsx', 1, 'fallida', 'no es un xlsx', Web(fichero=b'<html></html>'))
+    for nombre, error in cb.errores_de_la_base():
+        una(nombre, 1, 'fallida', type(error).__name__, base=cb.falla(Base(), 'disp_lectura', 'insert', error))
+    una('un corte y la pasada no se puede cerrar', 1, 'leyendo', '', Web(estado_fichero=502), cb.no_se_cierra(Base()))
+    una('un tiempo agotado y la pasada no se puede cerrar', 1, 'leyendo', '', Web(error_red=True), cb.no_se_cierra(Base()))
+
+
+cortes(PROGRAMA, eq)
+cb.mutantes(PROGRAMA, [
+    ('el rojo de antes', 'if cerrada and corte.es(ex) and not guarda:', 'if False:', 'el fichero agota el tiempo'),
+    ('el rojo de antes en los 5xx', '        if corte.es(ex) and not guarda:', '        if False:', 'la entrada responde 502'),
+    ('todo es un corte', 'corte.es(ex)', 'True', 'la base responde 503'),
+    ('todo código es un corte', 'corte.http(r.status_code)', 'True', 'el envío de la clave responde 403'),
+    ('verde sin haber cerrado', 'if cerrada and ', 'if ', 'un tiempo agotado y la pasada no se puede cerrar'),
+], cortes, eq)
+for nombre, w in (('la red cae', Web(error_red=True)), ('502', Web(estado_fichero=502))):
+    base = Base()
+    with cb.librerias(), contextlib.redirect_stdout(io.StringIO()) as _s:
+        import escaner2_osma_disponibilidad as _prog
+        cod, pid, _f, _c = _prog.aplicar(base, _modulo_requests(w, []).Session(), USUARIO, CLAVE, '4242',
+                                         guarda=GuardaDeMentira())
+    eq('(CP) 🔴 el Escaneo PRO, con un corte (%s): igual que siempre (código 1, fallida, sin la línea del verde)' % nombre,
+       (cod, base.pasadas[pid]['estado'], _f, 'CORTE_DEL_PROVEEDOR' in _s.getvalue()), (1, 'fallida', None, False))
 
 print()
 if fallos:

@@ -57,6 +57,11 @@ QUE HACE, EN ORDEN (el esqueleto de escaner2_heo_disponibilidad.py, con la desca
    y el almacen `escaner2` en `osma/ultimo/`. Ni escaner_memoria, ni escaner2_*, ni productos. Cero Keepa, cero
    Amazon. El paso 9 (otro fichero) escribe ADEMAS las dos columnas fecha_vuelta y fecha_vuelta_leida_en de
    `disp_estado`, y lee codigos_proveedor, productos y osma_mapa_ficha.
+🆕 UN CORTE DEL SERVIDOR DE OSMA NO SALE EN ROJO (29-dic-2026; que cuenta como corte, en escaner2_corte.py): si la web
+   agota el tiempo, se cae o responde 5xx antes de tener el Excel, la pasada queda 'fallida' con su motivo, como siempre, y el
+   run sale en VERDE (CORTE_DEL_PROVEEDOR); si se repite, avisa el vigilante (centinela_escaner.py). Todo lo demas (entrada
+   rechazada, enlace que no aparece, la base…), en ROJO a la primera; tambien las fechas de vuelta (paso 9), que van con la
+   pasada ya aplicada y el vigilante no las ve; y con la `guarda` del Escaneo PRO nada cambia.
 🔒 SIN LOS SECRETOS, NO SE CORRE: sin OSMA_USER/OSMA_PASS (o sin la base) aborta antes de abrir ninguna
    pasada ni ningun cliente.
 
@@ -74,6 +79,8 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
+
+import escaner2_corte as corte
 
 PROVEEDOR = 'OSMA'
 LOTE = 500
@@ -337,7 +344,8 @@ def localizar_enlace(sesion, html, base_url):
                                  f'{len(carpetas)} enlace(s) a la carpeta {CARPETA}; no se baja nada')
     r = sesion.get(carpetas[0], timeout=ESPERA_S, allow_redirects=True)
     if r.status_code != 200:
-        raise Rechazo('fallida', f'la carpeta {CARPETA} respondió {r.status_code}; no se baja nada')
+        raise corte.marcar(Rechazo('fallida', f'la carpeta {CARPETA} respondió {r.status_code}; no se baja nada'),
+                           corte.http(r.status_code))
     urls, c = _buscar_en_pagina(r.text, r.url, exigir_carpeta=False)
     print(f">>> Página de la carpeta: {c['ficheros']} fichero(s), {c['con_el_nombre']} con el nombre {FICHERO}.", flush=True)
     if len(urls) != 1:
@@ -355,12 +363,14 @@ def entrar(sesion, usuario, clave):
     """UN SOLO intento. Si al volver sigue en la pagina de entrada → Rechazo «entrada rechazada»."""
     r = sesion.get(WEB + RUTA_ENTRADA, timeout=ESPERA_S, allow_redirects=True)
     if r.status_code != 200:
-        raise Rechazo('fallida', f'la página de entrada respondió {r.status_code}; no se ha intentado entrar')
+        raise corte.marcar(Rechazo('fallida', f'la página de entrada respondió {r.status_code}; no se ha intentado entrar'),
+                           corte.http(r.status_code))
     r = sesion.post(WEB + RUTA_ENTRADA, data={'username': usuario, 'password': clave,
                                               'redirectTo': 'frontend.account.home.page', 'redirectParameters': '[]'},
                     timeout=ESPERA_S, allow_redirects=True)
     if r.status_code >= 400:
-        raise Rechazo('fallida', f'entrada rechazada: la web respondió {r.status_code}; no se reintenta')
+        raise corte.marcar(Rechazo('fallida', f'entrada rechazada: la web respondió {r.status_code}; no se reintenta'),
+                           corte.http(r.status_code))
     if _en_la_entrada(r.url):
         raise Rechazo('fallida', 'entrada rechazada: la web ha vuelto a la página de entrada; no se reintenta '
                                  '(no bloquear la cuenta)')
@@ -369,7 +379,7 @@ def entrar(sesion, usuario, clave):
 def bajar(sesion, url):
     r = sesion.get(url, timeout=ESPERA_S, allow_redirects=True)
     if r.status_code != 200:
-        raise Rechazo('fallida', f'la descarga respondió {r.status_code}')
+        raise corte.marcar(Rechazo('fallida', f'la descarga respondió {r.status_code}'), corte.http(r.status_code))
     contenido = r.content or b''
     if _en_la_entrada(r.url):
         raise Rechazo('fallida', 'la descarga ha vuelto a la página de entrada: la sesión no vale')
@@ -570,13 +580,15 @@ def aplicar(sb, sesion, usuario, clave, run_id, ahora=None, guarda=None):
                  .order('creada_en', desc=True).limit(1).execute().data or [{}])
         ultima_aplicada, ultima_id = _fecha_base(ult[0].get('creada_en')), ult[0].get('id')
 
-        entrar(sesion, usuario, clave)
-        print(">>> Entrada en la web de OSMA: aceptada.", flush=True)
-        r = sesion.get(WEB + RUTA_DESCARGAS, timeout=ESPERA_S, allow_redirects=True)
-        if r.status_code != 200 or _en_la_entrada(r.url):
-            raise Rechazo('fallida', f'la página de descargas no se ha abierto con la sesión (respondió {r.status_code})')
-        url = localizar_enlace(sesion, r.text, r.url)
-        contenido = bajar(sesion, url)
+        with corte.llamada_al_proveedor():
+            entrar(sesion, usuario, clave)
+            print(">>> Entrada en la web de OSMA: aceptada.", flush=True)
+            r = sesion.get(WEB + RUTA_DESCARGAS, timeout=ESPERA_S, allow_redirects=True)
+            if r.status_code != 200 or _en_la_entrada(r.url):
+                raise corte.marcar(Rechazo('fallida', f'la página de descargas no se ha abierto con la sesión (respondió '
+                                                      f'{r.status_code})'), corte.http(r.status_code))
+            url = localizar_enlace(sesion, r.text, r.url)
+            contenido = bajar(sesion, url)
         print(f">>> Fichero bajado: {len(contenido)} bytes.", flush=True)
 
         cabecera, datos = leer_hoja(contenido)
@@ -624,16 +636,22 @@ def aplicar(sb, sesion, usuario, clave, run_id, ahora=None, guarda=None):
             print(f"OSMA_SIN_FICHERO_NUEVO: pasada {pid} {ex.estado}: {ex.motivo} · fin de semana: no es un fallo.", flush=True)
             return 0, pid, None, contenido
         print(f"OSMA_NO_APLICADA: pasada {pid} {ex.estado}: {ex.motivo}", flush=True)
+        if corte.es(ex) and not guarda:
+            return corte.sin_rojo('OSMA', pid), pid, None, contenido
         return 1, pid, None, contenido
     except Exception as ex:
         # 🔴 REPO PÚBLICO: el texto de un error puede llevar datos (la URL del fichero, una fila de la base…).
         #    Al registro, SOLO su tipo; el detalle, a la base, que es privada.
         motivo_log = f'error inesperado ({type(ex).__name__}); el detalle queda en disp_pasada.motivo'
+        cerrada = False
         try:
             _cerrar(sb, pid, 'fallida', f'{type(ex).__name__}: {ex}', rec)
+            cerrada = True
         except Exception as ex2:
             motivo_log += f'; tampoco se ha podido cerrar la pasada ({type(ex2).__name__})'
         print(f"OSMA_NO_APLICADA: pasada {pid} fallida: {motivo_log}", flush=True)
+        if cerrada and corte.es(ex) and not guarda:
+            return corte.sin_rojo('OSMA', pid), pid, None, contenido
         return 1, pid, None, contenido
 
     # Lo que vale es lo que hay en la base.

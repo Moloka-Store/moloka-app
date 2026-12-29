@@ -38,6 +38,11 @@ QUE HACE, EN ORDEN (el esqueleto de escaner2_osma_disponibilidad.py, con la desc
    `disp_pasada.motivo`, LIMPIO de la URL y de cualquier cadena hexadecimal larga (la base la leen mas personas que
    Fernando). Lo comprueba test_escaner2_ociostock.py ejecutando el programa contra respuestas falsas.
 
+🆕 UN CORTE DEL SERVIDOR DE OCIOSTOCK NO SALE EN ROJO (29-dic-2026; que cuenta como corte, en escaner2_corte.py): si la
+   descarga agota el tiempo, se cae o responde 5xx, la pasada queda 'fallida' con su motivo, como siempre, y el run sale en
+   VERDE (CORTE_DEL_PROVEEDOR); si se repite, avisa el vigilante (centinela_escaner.py). Todo lo demas, en ROJO a la primera, y
+   con la `guarda` del Escaneo PRO nada cambia.
+
 🔑 EN SOMBRA: OcioStock NO tiene fila en `disp_fuente`; Reponer y el Trackeador siguen leyendo la memoria del escaner
    viejo, que sigue corriendo como siempre. Este programa no lo toca.
 🔒 SOLO TOCA: `disp_pasada`, `disp_lectura`, la funcion `disp_aplicar_pasada`, y para LEER `disp_parametros`. Ni
@@ -54,6 +59,8 @@ import os
 import re
 import sys
 from datetime import datetime, timezone
+
+import escaner2_corte as corte
 
 PROVEEDOR = 'OCIOSTOCK'
 LOTE = 500
@@ -104,7 +111,7 @@ def bajar(sesion, url):
     """(contenido, cabeceras) del fichero, descomprimido si viene en gzip. Rechazo('fallida') si no llega bien."""
     r = sesion.get(url, timeout=ESPERA_S)
     if r.status_code != 200:
-        raise Rechazo('fallida', f'la descarga respondió {r.status_code}')
+        raise corte.marcar(Rechazo('fallida', f'la descarga respondió {r.status_code}'), corte.http(r.status_code))
     contenido = r.content or b''
     if contenido[:2] == b'\x1f\x8b':
         try:
@@ -152,7 +159,8 @@ def aplicar(sb, sesion, url, run_id, guarda=None):
         ult = (sb.table('disp_pasada').select('id, fichero_md5').eq('proveedor', PROVEEDOR).eq('estado', 'aplicada')
                  .order('creada_en', desc=True).limit(1).execute().data or [{}])
 
-        contenido, http = bajar(sesion, url)
+        with corte.llamada_al_proveedor():
+            contenido, http = bajar(sesion, url)
         md5, n_bytes = oc.huella(contenido)
         huella = dict(http, fichero_md5=md5, fichero_bytes=n_bytes)
         sb.table('disp_pasada').update(huella).eq('id', pid).execute()
@@ -202,16 +210,22 @@ def aplicar(sb, sesion, url, run_id, guarda=None):
             print(f"OCIOSTOCK_AL_DIA: el fichero es el de la pasada aplicada {ex.pasada_aplicada}; nada nuevo.", flush=True)
             return 0, pid, None
         print(f"OCIOSTOCK_NO_APLICADA: pasada {pid} {ex.estado}: {ex.motivo}", flush=True)
+        if corte.es(ex) and not guarda:
+            return corte.sin_rojo('OcioStock', pid), pid, None
         return 1, pid, None
     except Exception as ex:
         # 🔴 REPO PÚBLICO: el texto de un error puede llevar la URL del fichero o una fila de la base. Al registro,
         #    SOLO su tipo; el detalle, limpio, a la base.
         motivo_log = f'error inesperado ({type(ex).__name__}); el detalle queda en disp_pasada.motivo'
+        cerrada = False
         try:
             _cerrar(sb, pid, 'fallida', limpio(f'{type(ex).__name__}: {ex}', url), rec)
+            cerrada = True
         except Exception as ex2:
             motivo_log += f'; tampoco se ha podido cerrar la pasada ({type(ex2).__name__})'
         print(f"OCIOSTOCK_NO_APLICADA: pasada {pid} fallida: {motivo_log}", flush=True)
+        if cerrada and corte.es(ex) and not guarda:
+            return corte.sin_rojo('OcioStock', pid), pid, None
         return 1, pid, None
 
     # Lo que vale es lo que hay en la base.

@@ -63,6 +63,7 @@ import os
 import subprocess
 import sys
 
+import escaner2_corte_banco as cb
 import escaner2_motor as e2
 import escaner2_disponibilidad as dp
 
@@ -670,7 +671,8 @@ class _BaseDeMentira:
 
 def correr_programa(disponibilidades_declaradas=None, sin_dispo=(), sin_precio=(), parametros=None, caida=False,
                     modulo_descarga=None, repetir=(), repetir_distinto=(), sin_gtin_copias=1, precio_repetido_distinto=(),
-                    fallan=(), estado_final=None, marca_parecida=0, tramos=None, bases=None, tachados=None):
+                    fallan=(), estado_final=None, marca_parecida=0, tramos=None, bases=None, tachados=None,
+                    tocar=None, programa=None):
     """El programa de verdad, importado con `supabase` y la descarga heredada cambiados por dobles. La
     descarga de mentira hace como la de verdad: pide cada endpoint a SU `_paginar` (buscándolo en su
     módulo en cada llamada), junta por número y dice en el log lo declarado y lo llegado. Los de
@@ -690,6 +692,8 @@ def correr_programa(disponibilidades_declaradas=None, sin_dispo=(), sin_precio=(
         base.fila_final.update(estado=estado_final, motivo='rechazada de mentira')
     base.fallan = set(fallan)
     base.marca_parecida = marca_parecida
+    if tocar:
+        tocar(base)   # (CP) lo que falla de la base en ese caso
     falso_supabase = types.ModuleType('supabase')
     falso_supabase.create_client = lambda url, llave: base
     falsa_descarga = types.ModuleType('escaner2_heredado_descarga')
@@ -746,6 +750,7 @@ def correr_programa(disponibilidades_declaradas=None, sin_dispo=(), sin_precio=(
         print('>>> Catalogo cruzado: %d filas con EAN (descartadas %d sin GTIN)' % (len(filas_d), sin_ean))
         return filas_d, chase_d
     falsa_descarga._paginar = _paginar
+    falsa_descarga._get, falsa_descarga.requests = None, None   # (29-dic-2026) tambien se envuelven; aqui no se piden
     falsa_descarga.descargar_catalogo_heo = descargar_catalogo_heo
 
     modulos = ('supabase', 'escaner2_heredado_descarga', 'escaner2_heo_disponibilidad')
@@ -759,7 +764,8 @@ def correr_programa(disponibilidades_declaradas=None, sin_dispo=(), sin_precio=(
     salida, codigo = _io.StringIO(), 0
     try:
         with _redirigir(salida):
-            prog = importlib.import_module('escaner2_heo_disponibilidad')
+            prog = (importlib.import_module('escaner2_heo_disponibilidad') if programa is None
+                    else _cargar_programa(programa))
             try:
                 prog.main()
             except SystemExit as ex:
@@ -779,6 +785,14 @@ def correr_programa(disponibilidades_declaradas=None, sin_dispo=(), sin_precio=(
     return base.ops, codigo, salida.getvalue()
 
 
+def _cargar_programa(ruta):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('heo_mutante', ruta)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
 def _de(ops, tabla, accion):
     return [o for o in ops if o['tabla'] == tabla and o['accion'] == accion]
 
@@ -786,7 +800,8 @@ def _de(ops, tabla, accion):
 N_TOTAL = len(FILAS) + len(CHASE)
 # 🔴 Una página perdida: HEO declara 13 + 11 disponibilidades y llegan 13 (más que la tolerancia de 10).
 ops, codigo, _texto = correr_programa(disponibilidades_declaradas=N_TOTAL + 11)
-eq('(I) 🔴 con las disponibilidades cortadas (11 de más que la tolerancia), el run sale en ROJO', codigo, 1)
+eq('(I) 🔴 con las disponibilidades cortadas (11 de más que la tolerancia), el run sale en VERDE desde el 29-dic-2026: HEO ha '
+   'dado menos de lo que declara, y eso lo vigila el centinela', (codigo, 'CORTE_DEL_PROVEEDOR' in _texto), (0, True))
 eq('(I) …NO sube ni una fila a disp_lectura', _de(ops, 'disp_lectura', 'insert'), [])
 eq('(I) …y NO llama a la función de la base', [o for o in ops if o['tabla'].startswith('rpc:')], [])
 ultima = _de(ops, 'disp_pasada', 'update')[-1]['datos']
@@ -1152,6 +1167,119 @@ eq('(K) (CJ4) en oferta = trae precio tachado, y sube su tachado: R1 sí (12,5),
    (0, {'R1': (True, 12.5), 'R2': (False, None), 'R3': (True, 72.0), 'R5': (False, None)}))
 eq('(K) (CJ4) …y la descarga lo dice en su log con su nombre nuevo',
    ('En oferta (precio tachado de HEO, DESVÍO CJ4): 1' in _texto, 'campana/descuento' in _texto), (True, False))
+
+
+# ── (CP) (29-dic-2026) UN CORTE DE HEO NO SALE EN ROJO, CON LA HEREDADA DE VERDAD (tambien su `_get`, que reintenta 5 veces y se
+#    traga lo que contesta HEO): solo la red es de mentira. Dos paginas por listado. Las secuencias son las MEDIDAS en 32 descargas
+#    malas de nov y dic-2026: casi todas 502; en 6, con un 401 o un 403 suelto en medio y la clave buena.
+DE_HEO = {'catalog/products': [[_prod('R%d' % i, 'Figura %d' % i, 'Hasbro', '50109939999%02d' % i) for i in pag]
+                               for pag in ((1, 2, 3), (4, 5, 6))],
+          'catalog/prices': [[_precio('R%d' % i, 10.0) for i in pag] for pag in ((1, 2, 3), (4, 5, 6))],
+          'catalog/availabilities': [[_dispo('R%d' % i) for i in pag] for pag in ((1, 2, 3), (4, 5, 6))]}
+PRODUCTOS, PRECIOS, DISPOS = DE_HEO
+
+
+def heo_responde(malas=None, siempre=None, declarar=None, sin_total=(), vacios=()):
+    """Un `requests.get` de HEO. `malas`: {(endpoint, pagina): [lo que contesta antes de contestar bien]}; `siempre`: a todo;
+    `declarar`: {endpoint: totalElements}. Cada respuesta mala: un codigo HTTP, un error, o 'no json' (un 200 que no se lee)."""
+    malas = {k: list(v) for k, v in (malas or {}).items()}
+
+    def get(url, auth=None, params=None, headers=None, timeout=None):
+        endpoint, page = url[len(hd_real.BASE) + 1:], params['page']
+        que = siempre if siempre is not None else (malas.get((endpoint, page)) or [None]).pop(0)
+        if isinstance(que, Exception):
+            raise que
+        if isinstance(que, int):
+            return types.SimpleNamespace(status_code=que, text='error')
+        if que == 'no json':
+            return types.SimpleNamespace(status_code=200, text='<html>', json=lambda: (_ for _ in ()).throw(ValueError('no json')))
+        total = (declarar or {}).get(endpoint, 6)
+        pag = {'totalPages': 2, 'pageSize': 3, **({} if endpoint in sin_total else {'totalElements': total})}
+        return types.SimpleNamespace(status_code=200, text='', json=lambda: {
+            'productos' if endpoint in vacios else 'content': DE_HEO[endpoint][page - 1], 'pagination': pag})
+    return get
+
+
+def cortes_heo(programa, decir):
+    def una(nombre, codigo, palabra, tocar=None, estado='fallida', **k):
+        antes = hd_real.requests, hd_real.time, hd_real._get
+        hd_real.requests = types.SimpleNamespace(get=heo_responde(**k))
+        hd_real.time = types.SimpleNamespace(sleep=lambda s: None)
+        puesto = hd_real.requests
+        try:
+            with cb.librerias():
+                try:
+                    ops, cod, out = correr_programa(modulo_descarga=hd_real, parametros=[{'tolerancia_endpoint': 1}], tocar=tocar,
+                                                    programa=programa)
+                except Exception as ex:  # noqa: BLE001 — lanzado de verdad, sale con 1
+                    ops, cod, out = [], 'lanza ' + type(ex).__name__, ''
+            queda = (hd_real.requests is puesto, hd_real._get is antes[2], hd_real._paginar is _paginar_de_verdad)
+        finally:
+            hd_real.requests, hd_real.time, hd_real._get = antes
+        cierres = [o['datos'] for o in _de(ops, 'disp_pasada', 'update') if o['datos'].get('estado')]
+        decir('(CP) %s: %s, la pasada fallida con su motivo y nada aplicado' % (nombre, 'ROJO' if codigo else 'VERDE'),
+              (cod, [c['estado'] for c in cierres], [palabra in c['motivo'] for c in cierres],
+               [o['tabla'] for o in ops if o['tabla'].startswith('rpc:')], 'CORTE_DEL_PROVEEDOR' in out),
+              (codigo, ['fallida'] if estado else [], [True] if estado else [], [], codigo == 0))
+        decir('(CP) %s: la heredada queda como estaba' % nombre, queda, (True, True, True))
+
+    corta = 'DescargaCortada: descarga cortada, no se aplica: '
+    lento, caida = cb.REQ.ReadTimeout('Read timed out'), cb.REQ.ConnectionError('Connection reset')
+    una('la primera página de precios, cinco 502', 0, corta + 'precios: sin recuento en el log (declarado None, llegados 0)',
+        malas={(PRECIOS, 1): [502] * 5})
+    una('una página de productos a medias, cinco 502', 0, corta + 'productos: HEO declara 6 y llegaron 3 (tolerancia 1)',
+        malas={(PRODUCTOS, 2): [502] * 5})
+    una('mezcla de 500, 503, tiempo agotado y conexión caída', 0, corta + 'productos: ',
+        malas={(PRODUCTOS, 2): [500, 503, lento, caida, 502]})
+    una('HEO entero caído', 0, corta + 'productos: sin recuento', siempre=502)
+    una('HEO entero sin contestar', 0, corta + 'productos: sin recuento', siempre=lento)
+    una('un 401 suelto entre los 502, y la clave vale después', 0, corta + 'productos: ', malas={(PRODUCTOS, 2): [502, 502, 401, 502, 502]})
+    una('un 403 suelto entre los 502, y la clave vale después', 0, corta + 'precios: ', malas={(PRECIOS, 1): [lento, 502, 403, 503, 502]})
+    una('contesta a todo y da menos de lo que declara', 0, corta + 'precios: HEO declara 60 y llegaron 6', declarar={PRECIOS: 60})
+    # ROJO: la clave.
+    una('🔴 la clave rechazada (401 a todo)', 1, corta + 'productos: sin recuento', siempre=401)
+    una('🔴 la clave rechazada (403 a todo)', 1, corta + 'productos: sin recuento', siempre=403)
+    una('🔴 un listado rechazado con cinco 401, aunque los otros entren', 1, corta + 'productos: ', malas={(PRODUCTOS, 2): [401] * 5})
+    una('🔴 un 401 entre los 502 en la última página: ningún 200 después dice que la clave vale', 1, corta + 'disponibilidades: ',
+        malas={(DISPOS, 2): [502, 502, 401, 502, 502]})
+    una('🔴 la clave deja de valer a media racha: 502 en precios y 401 en lo que queda', 1, corta + 'precios: ',
+        malas={(PRECIOS, 2): [502] * 5, (DISPOS, 1): [401] * 5})
+    # ROJO: lo demas.
+    for c in (400, 404, 429):
+        una('🔴 un %d no es un corte' % c, 1, corta + 'productos: ', malas={(PRODUCTOS, 2): [502, 502, c, 502, 502]})
+    una('🔴 un 200 que no se entiende', 1, corta + 'productos: ', malas={(PRODUCTOS, 2): ['no json'] * 5})
+    una('🔴 el certificado no valida', 1, corta + 'productos: ', siempre=cb.REQ.SSLError('certificate verify failed'))
+    una('🔴 HEO deja de decir cuántos hay', 1, corta + 'precios: sin recuento', sin_total=(PRECIOS,))
+    una('🔴 HEO cambia el nombre de la lista y no llega ninguno, con un 200 en todas', 1, corta + 'precios: HEO declara 6 y llegaron 0',
+        vacios=(PRECIOS,))
+    una('🔴 llega de más', 1, corta + 'precios: HEO declara 2 y llegaron 6', declarar={PRECIOS: 2})
+    una('🔴 un corte en precios y productos que llega de más', 1, corta, malas={(PRECIOS, 1): [502] * 5}, declarar={PRODUCTOS: 2})
+    # ROJO: la base.
+    for nombre, error in cb.errores_de_la_base():
+        una('🔴 ' + nombre, 1, type(error).__name__ + ': ', tocar=lambda b, e=error: cb.falla(b, 'disp_lectura', 'insert', e))
+    una('🔴 un corte y la pasada no se puede cerrar', 'lanza RuntimeError', '', tocar=cb.no_se_cierra, estado=None,
+        malas={(PRECIOS, 1): [502] * 5})
+
+
+cortes_heo(None, eq)
+ops, codigo, _texto = correr_programa(parametros=[{'tolerancia_endpoint': None}])
+eq('(CP) 🔴 sin tolerancia en la base (también es DescargaCortada, pero es nuestro): ROJO, sin bajar nada',
+   (codigo, 'sin tolerancia' in _de(ops, 'disp_pasada', 'update')[-1]['datos']['motivo'], 'CORTE_DEL_PROVEEDOR' in _texto),
+   (1, True, False))
+ops, codigo, _texto = correr_programa(estado_final='rechazada_vaciado')
+eq('(CP) 🔴 el vaciado: ROJO', (codigo, 'CORTE_DEL_PROVEEDOR' in _texto), (1, False))
+cb.mutantes(os.path.join(AQUI, 'escaner2_heo_disponibilidad.py'), [
+    ('el rojo de antes', 'if corte.es(ex):', 'if False:', 'la primera página de precios, cinco 502'),
+    ('todo es un corte', 'if corte.es(ex):', 'if True:', 'la base responde 503'),
+    ('toda descarga cortada es un corte', 'es_corte_de_heo(dp, rec, tolerancia, vigia))', 'True)', 'la clave rechazada (401 a todo)'),
+    ('todo 401 suelto vale', 'clave_buena = 200 in self.respuestas[hasta:]', 'clave_buena = True', 'ningún 200 después'),
+    ('ningún 401 suelto vale', 'clave_buena = 200 in self.respuestas[hasta:]', 'clave_buena = False', 'un 401 suelto entre los 502'),
+    ('sin exigir un corte en la página', 'if not any(es_corte(x) for x in intentos) or not all(', 'if not all(', 'cinco 401, aunque'),
+    ('sin mirar si llega de más', '> n_declarado + tolerancia:', '> 10**9:', '🔴 llega de más'),
+    ('sin mirar los recuentos que faltan', 'if n_declarado is None or not n_llego:\n            return False',
+     'if n_declarado is None or not n_llego:\n            continue', 'deja de decir cuántos hay'),
+    ('ninguno también es «de menos»', 'or not n_llego:', 'or n_llego is None:', 'cambia el nombre de la lista'),
+], cortes_heo, eq)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

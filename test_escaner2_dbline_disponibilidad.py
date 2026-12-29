@@ -46,6 +46,8 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
+import escaner2_corte_banco as cb
+
 RAIZ = os.path.dirname(os.path.abspath(__file__))
 PROGRAMA = os.path.join(RAIZ, 'escaner2_dbline_disponibilidad.py')
 WORKFLOW = os.path.join(RAIZ, '.github', 'workflows', 'escaner2-dbline-disponibilidad.yml')
@@ -231,6 +233,8 @@ def descarga_de_mentira(contenido=None, error=None):
         LLAMADAS_DESCARGA.append(k)
         print(f'   login -> 200 | respuesta: {{"ok":1,"utente":"{USUARIO}","pw":"{CLAVE}"}}')
         print(f'   Intento bajar el fichero enlazado: {URL}')
+        if isinstance(error, Exception):
+            raise error
         if error:
             raise RuntimeError(f'La descarga NO es un .xlsx · {URL} · {USUARIO}')
         return contenido
@@ -424,15 +428,19 @@ class _Resp:
 
 class _Sesion:
     kwargs, descarga, enlazado, login = {}, b'', b'', b''
+    codigos = {}   # (CP) {'home' | 'login' | 'descarga' | 'enlace': codigo HTTP}; 200 si no se dice
 
     def __init__(self, **k):
         _Sesion.kwargs = k
 
     def get(self, url, **_k):
-        return _Resp(200, b'<html>home</html>') if url.endswith('/') else _Resp(200, _Sesion.enlazado)
+        c = _Sesion.codigos.get
+        return _Resp(c('home', 200), b'<html>home</html>') if url.endswith('/') else _Resp(c('enlace', 200), _Sesion.enlazado)
 
     def post(self, _url, data=None, **_k):
-        return _Resp(200, _Sesion.login) if data['action'] == 'ESEGUI_LOGIN' else _Resp(200, _Sesion.descarga)
+        c = _Sesion.codigos.get
+        return (_Resp(c('login', 200), _Sesion.login) if data['action'] == 'ESEGUI_LOGIN'
+                else _Resp(c('descarga', 200), _Sesion.descarga))
 
 
 def descargar_de_verdad(descarga, enlazado=b'', login=None, **kw):
@@ -455,6 +463,7 @@ def descargar_de_verdad(descarga, enlazado=b'', login=None, **kw):
                 cont = mod.descargar_catalogo_dbline(**kw)
             except RuntimeError as e:
                 err = str(e)
+                descargar_de_verdad.error = e
     finally:
         for k, v in guardados.items():
             if v is None:
@@ -682,6 +691,97 @@ r, reg, _x = lector_pro(base, epd.GuardaPro(base, 'DBLINE'))
 pp = list(base.pasadas.values())[0]
 eq('PD5 🔴 un vaciado leído por el PRO queda «fallida» (no «rechazada_vaciado»): no suma rechazos al freno',
    (pp['estado'], pp['motivo'].startswith(epd.PREFIJO_VACIADO + 'vaciado: ')), ('fallida', True))
+
+
+# ── (CP) (29-dic-2026) UN CORTE DEL PROVEEDOR NO SALE EN ROJO ──────────────────────────────────────────────────────────
+#    El error 92 de curl (el del 28 y 29-dic), el tiempo agotado y un 5xx (con los codigos que pone el descargar_dbline.py DE
+#    VERDAD): VERDE, la pasada 'fallida' con su motivo. Login rechazado, 4xx, certificado, fichero que no se entiende, la base y
+#    una pasada que no se puede cerrar: ROJO.
+def error_real(codigos=None, login=None, descarga=b'<html>no</html>', enlazado=b''):
+    """El RuntimeError que lanza descargar_dbline.py de verdad con esos codigos."""
+    _Sesion.codigos = codigos or {}
+    try:
+        descargar_de_verdad(descarga, enlazado=enlazado, login=login)
+    finally:
+        _Sesion.codigos = {}
+    return descargar_de_verdad.error
+
+
+def curl(clase, codigo):
+    return clase('Failed to perform, curl: (%d) algo. See %s first for more details.' % (codigo, URL), codigo)
+
+
+CON_ENLACE = ('<html><a href="%s">catalogo</a></html>' % URL).encode()
+CORTES = [
+    ('el error 92 de curl', curl(cb.CURL.HTTPError, 92), 'HTTPError: Failed to perform, curl: (92)'),
+    ('agota el tiempo', curl(cb.CURL.Timeout, 28), 'Timeout: Failed to perform, curl: (28)'),
+    ('no conecta', curl(cb.CURL.CurlError, 7), 'curl: (7)'),
+    ('la descarga responde 502', error_real({'descarga': 502}), 'RuntimeError: La descarga NO es un .xlsx: home 200, login 200'),
+    ('el login responde 503', error_real({'login': 503, 'descarga': 503}, login=b'errore'), 'login 503'),
+    ('el enlace al fichero responde 504', error_real({'enlace': 504}, descarga=CON_ENLACE), 'dio 504'),
+]
+NO_CORTES = [
+    ('el login rechazado', error_real(login=b'{"esito":"password errata"}'), 'parece que NO entra'),
+    ('el login rechazado y un 502 detrás', error_real({'descarga': 502}, login=b'{"esito":"password errata"}'), 'NO entra'),
+    ('el login responde 403 y un 502 detrás', error_real({'login': 403, 'descarga': 502}), 'login 403'),
+    ('la descarga responde 401', error_real({'descarga': 401}), 'descarga 401'),
+    ('la descarga responde 200 con una página', error_real(), 'descarga 200'),
+    ('solo la portada responde 502', error_real({'home': 502}), 'home 502'),
+    ('el certificado no valida (60)', curl(cb.CURL.CurlError, 60), 'curl: (60)'),
+    ('la conexión TLS no se abre (35)', curl(cb.CURL.CurlError, 35), 'curl: (35)'),
+    ('un RuntimeError sin códigos', RuntimeError('502 timeout INTERNAL_ERROR'), 'RuntimeError: 502'),
+    ('un error desconocido', KeyError('algo'), 'KeyError'),
+]
+
+
+def cortes(programa, decir):
+    def una(nombre, codigo, estado, palabra, base=None, **k):
+        with cb.librerias():
+            cod, out, b = correr(base=base, programa=programa, **k)
+        p = next(iter(b.pasadas.values()))
+        decir('(CP) %s: %s, la pasada %s con su motivo y nada aplicado' % (nombre, 'ROJO' if codigo else 'VERDE', estado),
+              (cod, p.get('estado'), palabra in (p.get('motivo') or ''), b.rpcs, b.lectura, 'CORTE_DEL_PROVEEDOR' in out),
+              (codigo, estado, True, [], [], codigo == 0))
+        decir('(CP) %s: el registro no suelta datos' % nombre, limpio_de_datos(out), [])
+
+    # Una copia del error en cada pasada: la marca se queda puesta en el objeto.
+    import copy
+    for nombre, error, palabra in CORTES:
+        una(nombre, 0, 'fallida', palabra, error=copy.copy(error))
+    for nombre, error, palabra in NO_CORTES:
+        una(nombre, 1, 'fallida', palabra, error=copy.copy(error))
+    una('un fichero que no se entiende', 1, 'fallida', '', contenido=b'PK no es un excel')
+    for nombre, error in cb.errores_de_la_base():
+        una(nombre, 1, 'fallida', type(error).__name__, contenido=bueno,
+            base=cb.falla(Base(), 'disp_lectura', 'insert', error))
+    una('un corte y la pasada no se puede cerrar', 1, 'leyendo', '', base=cb.no_se_cierra(Base()),
+        error=curl(cb.CURL.HTTPError, 92))
+
+
+cortes(PROGRAMA, eq)
+cb.mutantes(PROGRAMA, [
+    ('el rojo de antes', 'if cerrada and corte.es(ex) and not guarda:', 'if False:', 'el error 92 de curl'),
+    ('sin mirar los códigos', 'corte.marcar(ex, corte_por_codigos(ex))', 'ex', 'la descarga responde 502'),
+    ('todo es un corte', 'corte.es(ex)', 'True', 'la base responde 503'),
+    ('sin mirar si el login entró', "(not c['login_ko'] and corte.http(c['fichero']))", "corte.http(c['fichero'])",
+     'el login rechazado y un 502 detrás'),
+    ('sin mirar los 4xx', 'any(400 <= x < 500 for x in', 'any(False for x in', 'el login responde 403 y un 502 detrás'),
+    ('verde sin haber cerrado', 'if cerrada and ', 'if ', 'un corte y la pasada no se puede cerrar'),
+], cortes, eq)
+for nombre, error in (('el 92 de curl', curl(cb.CURL.HTTPError, 92)), ('502', error_real({'descarga': 502}))):
+    base = Base()
+    _g = sys.modules.get('descargar_dbline')
+    sys.modules['descargar_dbline'] = descarga_de_mentira(error=error)
+    try:
+        with cb.librerias(), contextlib.redirect_stdout(io.StringIO()) as _s:
+            import escaner2_dbline_disponibilidad as _prog
+            cod, pid, _f = _prog.aplicar(base, '4242', _prog.hoy_madrid(), guarda=GuardaDeMentira())
+    finally:
+        sys.modules.pop('descargar_dbline', None)
+        if _g is not None:
+            sys.modules['descargar_dbline'] = _g
+    eq('(CP) 🔴 el Escaneo PRO, con un corte (%s): igual que siempre (código 1, fallida, sin la línea del verde)' % nombre,
+       (cod, base.pasadas[pid]['estado'], _f, 'CORTE_DEL_PROVEEDOR' in _s.getvalue()), (1, 'fallida', None, False))
 
 print()
 if fallos:
