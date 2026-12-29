@@ -54,11 +54,11 @@ QUE HACE, EN ORDEN:
   🔴 AL PRIMER BLOQUEO (403/429/503, captcha, fallo de red) O HTML QUE NO SE ENTIENDA: para de pedir, lo leido ya esta
      guardado, ni un cociente inventado, aviso por Telegram (TELEGRAM_TOKEN/TELEGRAM_CHAT_ID, como el resto del escaner)
      y ROJO al final. Si para en el login o en el Excel, la pasada queda 'fallida' y el mismo aviso.
-  🆕 (29-dic-2026) MENOS EL COLOR SI ES UN CORTE DEL SERVIDOR DE TCG (que cuenta como corte, en escaner2_corte.py): si antes de la
-     foto la web agota el tiempo, se cae o responde 5xx (el 503 no: es una señal de bloqueo), la pasada queda 'fallida' con su
-     motivo y su Telegram, como siempre, y el run sale en VERDE (CORTE_DEL_PROVEEDOR); si se repite, avisa el vigilante
-     (centinela_escaner.py). Los bloqueos y todo lo demas, en ROJO a la primera; tambien una parada del lector de tramos (paso
-     6), que va con la pasada ya aplicada y el vigilante no la ve; y con la `guarda` del Escaneo PRO nada cambia.
+  🆕 (29-dic-2026) MENOS SI ES UN CORTE DEL SERVIDOR DE TCG (que cuenta como corte, en escaner2_corte.py): si antes de la foto la
+     web agota el tiempo, se cae o responde 5xx (el 503 no: es una señal de bloqueo), la pasada queda 'fallida' con su motivo,
+     como siempre, pero SIN Telegram y con el run en VERDE (CORTE_DEL_PROVEEDOR); si se repite, avisa el vigilante
+     (centinela_escaner.py). Los bloqueos y todo lo demas, en ROJO y con su Telegram a la primera; tambien una parada del lector
+     de tramos (paso 6), que va con la pasada ya aplicada y el vigilante no la ve; y con la `guarda` del Escaneo PRO nada cambia.
   🆕 (Encargo DI, 2-nov-2026) UNA FICHA CON UN NUMERO IMPOSIBLE en su tabla de tramos (escaner2_tcg_tramos.
      FichaDatoImposible: la forma es la medida, pero un descuento del 100 % o mas, un precio base 0, 0 uds) NO para: se
      apunta 'no_entendida' (ningun cociente nuevo; se reintenta a las HORAS_REINTENTO, como hoy), se cuenta («dato imposible N»
@@ -263,7 +263,7 @@ def _minimos(c, minimo, min_disp):
 def pasada(sb, web, run_id, usuario, clave, ahora, fichas_funko=FICHAS_FUNKO_MAX, intento=1, guarda=None, oficina=False):
     """La pasada de la foto. Devuelve (codigo, estado, catalogo, guardados, pid, previos): `estado` 'aplicada',
     'al_dia', 'pared' (choco en el login con la pagina anti-robots y queda otro intento en otra maquina: sin Telegram y
-    codigo 0), 'corte' (el servidor de TCG se ha cortado: 'fallida' en la base y codigo 0; nunca con `guarda`) u otro;
+    codigo 0), 'corte' (el servidor de TCG se ha cortado: 'fallida' en la base, sin Telegram y codigo 0; nunca con `guarda`) u otro;
     `previos`, (fichas de Funko con dato imposible, fichas de Funko leidas) (encargos DI y DT: cuentan
     para el tope del lector);
     `catalogo` y `guardados` para el lector de tramos (None si la pasada no ha llegado a entender el Excel).
@@ -380,12 +380,13 @@ def pasada(sb, web, run_id, usuario, clave, ahora, fichas_funko=FICHAS_FUNKO_MAX
             print(f"TCG_PARED_REINTENTO: la web ha enseñado su página anti-robots a esta máquina; intento {intento} de "
                   f"{INTENTOS}: se lanza el {intento + 1}.º en otra máquina.", flush=True)
             return 0, 'pared', None, None, pid, previos
+        # (29-dic-2026) Un corte de su servidor: ni rojo ni Telegram. Si se repite, avisa el vigilante.
+        if corte.es(ex) and not guarda:
+            return corte.sin_rojo('TCG', pid), 'corte', None, None, pid, previos
         if ex.bloqueo and not getattr(guarda, 'sin_telegram', False):   # (encargo PD) el PRO: lo ve en la pantalla
             tras = f' Ya van {INTENTOS} intentos, cada uno en otra máquina.' if ex.pared and not oficina else ''
             avisar(f'⚠️ Escáner 2 · TCG: la pasada de la foto se ha parado porque la web de TCG no deja ({ex.motivo}).'
                    f'{tras} Nada inventado; el escáner viejo sigue como siempre.')
-        if corte.es(ex) and not guarda:
-            return corte.sin_rojo('TCG', pid), 'corte', None, None, pid, previos
         return 1, ex.estado, None, None, pid, previos
     except Exception as ex:
         # 🔴 REPO PÚBLICO: el texto de un error puede llevar una URL, la respuesta de la web o una fila de la base.

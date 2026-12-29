@@ -5,7 +5,8 @@ POR QUE. GitHub manda un correo por cada run en rojo, y las lecturas horarias sa
 del proveedor se cortaba un momento y a la hora siguiente iba bien (HEO: 25 lecturas de 311 en 30 dias). Fernando, 29-dic-2026:
 un corte del proveedor avisa solo al segundo fallo seguido, y un fallo nuestro, siempre al primero. Lo primero ya lo hace
 el vigilante (centinela_escaner.py, por Telegram): cuenta en la base las lecturas previstas perdidas. Asi que en un
-corte la pasada se cierra 'fallida' con su motivo, como siempre, y lo unico que cambia es que el run sale en VERDE.
+corte la pasada se cierra 'fallida' con su motivo, como siempre, y lo unico que cambia es que el run sale en VERDE (y en TCG,
+que ademas mandaba un Telegram propio a la primera, que ese ya no sale).
 
 QUE ES UN CORTE: el proveedor no contesta o corta a medias. Tiempo agotado, conexion que no se abre o se cae (tambien el
 error 92 de curl, un flujo HTTP/2 mal cerrado) y HTTP 5xx.
