@@ -100,7 +100,7 @@ def descargar_catalogo_dbline(verificar=False):
     cont = r2.content
     print(f'   descarga -> {r2.status_code} ({len(cont)} bytes)', flush=True)
 
-    enlace = 'sin buscar'
+    enlace, r3 = 'sin buscar', None
     if cont[:2] != b'PK':
         txt = cont[:600].decode('utf-8', 'replace')
         print('   No es un .xlsx directo; busco en la respuesta un enlace a un .xlsx (ni la respuesta ni el enlace '
@@ -119,11 +119,16 @@ def descargar_catalogo_dbline(verificar=False):
     if cont[:2] != b'PK':
         # 🔑 Dice QUE PASO sin depender del registro (la pasada nueva se traga el registro de este modulo): codigos,
         #    bytes y si el login parecia fallar. Nunca la respuesta ni una URL.
-        raise RuntimeError(
+        error = RuntimeError(
             f'La descarga NO es un .xlsx: home {r0.status_code}, login {r1.status_code} '
             f'({"parece que NO entra" if login_ko else "sin señal de error en su respuesta"}), descarga '
             f'{r2.status_code} ({len(r2.content)} bytes, no empieza como un .xlsx), {enlace}. Lo normal: login caducado '
             f'o que DBLine ha cambiado la respuesta de la descarga.')
+        # Los mismos codigos, sin tener que leerlos del texto: la pasada nueva distingue con ellos un corte del servidor (5xx).
+        # `fichero` es la respuesta que tenia que traer el .xlsx: la del enlace, si lo habia, o la de la descarga.
+        error.codigos = {'home': r0.status_code, 'login': r1.status_code, 'login_ko': login_ko,
+                         'fichero': (r2 if r3 is None else r3).status_code}
+        raise error
 
     wb = openpyxl.load_workbook(io.BytesIO(cont), read_only=True, data_only=True)
     wb.close()

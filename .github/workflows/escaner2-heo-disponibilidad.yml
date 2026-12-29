@@ -37,6 +37,10 @@
 #     sabado y domingo a las 08:00 y a las 09:00. En punto (el director viejo va a y media).
 #     La tarea: POST https://api.github.com/repos/Moloka-Store/moloka-app/actions/workflows/escaner2-heo-disponibilidad.yml/dispatches
 #     con cuerpo {"ref":"main"} y las mismas cabeceras que ya usan los directores.
+#
+# 🆕 UN CORTE DEL SERVIDOR DE HEO NO SALE EN ROJO (29-dic-2026): la pasada queda 'fallida' y el run en VERDE con la línea
+#    CORTE_DEL_PROVEEDOR; si se repite, avisa por Telegram el vigilante (centinela-escaner). Todo lo demás, en rojo a la
+#    primera. Qué cuenta como corte, en escaner2_corte.py.
 # ============================================================
 name: Moloka - Escaner 2 · Disponibilidad HEO
 

@@ -16,7 +16,7 @@ QUE PRUEBA:
   (B) LA PASADA ENTERA (runpy, como la lanza el workflow) contra una descarga y una base de mentira: el bueno aplica
       (lotes de 500, recuentos, huella con Last-Modified y ETag, el maximo de fecha_ultima_modificacion, una llamada
       a disp_aplicar_pasada); en gzip, lo mismo; «al día» en VERDE sin subir nada; cabecera cambiada, filas de menos,
-      id repetido, precio raro, descarga 500 y error de red: no aplican y dicen por que.
+      id repetido, precio raro, descarga 403 y error desconocido: no aplican y dicen por que.
   (C) 🔴 EL REGISTRO NO SUELTA DATOS en ningun caso: ni la URL ni su token, ni nombres, EAN, precios; y el motivo que
       queda en la base, tampoco la URL ni el token.
   (D) Sin secretos: rojo sin abrir pasada ni cliente. El rescate: solo la pasada de ESTE run, de OcioStock, leyendo.
@@ -27,6 +27,9 @@ QUE PRUEBA:
       apagado, solo se cierra); si la seleccion falla, la pasada sigue aplicada, se apunta y ROJO, sin soltar el texto
       del error; el vigia de la marca, ROJO («al día» o rechazada: ni se piden, lo dicen los casos de (B)). Y el workflow da a ese paso la llave de
       Keepa y la del Telegram, y no al rescate.
+  (CP) (29-dic-2026) UN CORTE DEL PROVEEDOR NO SALE EN ROJO: tiempo agotado, conexion caida y 5xx, en VERDE con la pasada
+      'fallida' y su motivo de siempre; el certificado, un 403, la base (tambien su 503 y su tiempo agotado) y una pasada que no
+      se puede cerrar, en ROJO; con la guarda del Escaneo PRO, como siempre. Y sus mutantes.
 """
 import ast
 import contextlib
@@ -49,6 +52,7 @@ MODULO = os.path.join(RAIZ, 'escaner2_ociostock.py')
 PROGRAMA = os.path.join(RAIZ, 'escaner2_ociostock_disponibilidad.py')
 WORKFLOW = os.path.join(RAIZ, '.github', 'workflows', 'escaner2-ociostock-disponibilidad.yml')
 sys.path.insert(0, RAIZ)
+import escaner2_corte_banco as cb  # noqa: E402
 import escaner2_ociostock as OC  # noqa: E402
 
 fallos = []
@@ -289,7 +293,7 @@ class Web:
     def get(self, url, timeout=None):
         self.llamadas.append(url)
         if self.error_red:
-            raise ConnectionError(f'HTTPSConnectionPool: Max retries exceeded with url: {url} ({CUERPO_ERROR})')
+            raise (self.error_red if isinstance(self.error_red, type) else cb.REQ.ConnectionError)(f'HTTPSConnectionPool: Max retries exceeded with url: {url} ({CUERPO_ERROR})')
         if self.estado != 200:
             return _Resp(self.estado, f'<pre>{CUERPO_ERROR}</pre>'.encode())
         return _Resp(200, self.fichero, self.cabeceras)
@@ -548,9 +552,9 @@ def comprobar(programa, decir):
         ('filas de menos', Web(fichero=csv_inventado(n=900)), Base(), 'rechazada_vaciado', 'mínimo 1000'),
         ('id repetido', Web(fichero=csv_inventado(cambio=_repetido)), Base(), 'fallida', 'id_producto repetido'),
         ('precio raro', Web(fichero=csv_inventado(cambio=_precio_raro)), Base(), 'fallida', 'precio_distribuidores'),
-        ('descarga 500', Web(estado=500), Base(), 'fallida', 'respondió 500'),
+        ('descarga 403', Web(estado=403), Base(), 'fallida', 'respondió 403'),
         ('no es utf-8', Web(fichero=b'\xff\xfe' + 'id_producto;'.encode('utf-16-le')), Base(), 'fallida', 'utf-8'),
-        ('error de red', Web(error_red=True), Base(), 'fallida', 'ConnectionError'),
+        ('error de red desconocido', Web(error_red=ValueError), Base(), 'fallida', 'ValueError'),
         ('la base rechaza una fila', Web(), Base(falla_lectura=True), 'fallida', 'RuntimeError'),
     ]
     for nombre, w, b, estado, palabra in casos:
@@ -748,6 +752,51 @@ r, reg, _x = lector_pro(base, epd.GuardaPro(base, 'OCIOSTOCK'))
 pp = list(base.pasadas.values())[0]
 eq('PD5 🔴 un vaciado leído por el PRO queda «fallida» (no «rechazada_vaciado»): no suma rechazos al freno',
    (pp['estado'], pp['motivo'].startswith(epd.PREFIJO_VACIADO + 'vaciado: ')), ('fallida', True))
+
+
+
+# ── (CP) (29-dic-2026) UN CORTE DEL PROVEEDOR NO SALE EN ROJO ──────────────────────────────────────────────────────────
+def cortes(programa, decir):
+    def una(nombre, codigo, estado, palabra, web=None, base=None):
+        with cb.librerias():
+            cod, out, b, _w, _s, _c = correr(programa, web=web, base=base)
+        p = next(iter(b.pasadas.values()))
+        decir('(CP) %s: %s, la pasada %s con su motivo y nada aplicado' % (nombre, 'ROJO' if codigo else 'VERDE', estado),
+              (cod, p.get('estado'), palabra in (p.get('motivo') or ''), b.rpcs, b.lectura, 'CORTE_DEL_PROVEEDOR' in out),
+              (codigo, estado, True, [], [], codigo == 0))
+        decir('(CP) %s: el registro no suelta datos' % nombre, [c for c in CENTINELAS if c in out], [])
+
+    una('agota el tiempo', 0, 'fallida', 'ReadTimeout: HTTPSConnectionPool', Web(error_red=cb.REQ.ReadTimeout))
+    una('la conexión se cae', 0, 'fallida', 'ConnectionError: HTTPSConnectionPool', Web(error_red=True))
+    una('corta a medias', 0, 'fallida', 'ChunkedEncodingError: ', Web(error_red=cb.REQ.ChunkedEncodingError))
+    for c in (500, 502, 503, 504):
+        una('responde %d' % c, 0, 'fallida', 'la descarga respondió %d' % c, Web(estado=c))
+    for c in (401, 403, 404, 429):
+        una('responde %d' % c, 1, 'fallida', 'la descarga respondió %d' % c, Web(estado=c))
+    una('el certificado no valida', 1, 'fallida', 'SSLError', Web(error_red=cb.REQ.SSLError))
+    una('un fichero que no se entiende', 1, 'fallida', 'cabecera', Web(fichero=b'<html>mantenimiento</html>'))
+    for nombre, error in cb.errores_de_la_base():
+        una(nombre, 1, 'fallida', type(error).__name__, base=cb.falla(Base(), 'disp_lectura', 'insert', error))
+    una('un corte y la pasada no se puede cerrar', 1, 'leyendo', '', Web(estado=502), cb.no_se_cierra(Base()))
+    una('un tiempo agotado y la pasada no se puede cerrar', 1, 'leyendo', '', Web(error_red=cb.REQ.ReadTimeout),
+        cb.no_se_cierra(Base()))
+
+
+cortes(PROGRAMA, eq)
+cb.mutantes(PROGRAMA, [
+    ('el rojo de antes', 'if cerrada and corte.es(ex) and not guarda:', 'if False:', 'agota el tiempo: VERDE'),
+    ('el rojo de antes en los 5xx', '        if corte.es(ex) and not guarda:', '        if False:', 'responde 502'),
+    ('todo es un corte', 'corte.es(ex)', 'True', 'la base responde 503'),
+    ('todo código es un corte', 'corte.http(r.status_code)', 'True', 'responde 403'),
+    ('verde sin haber cerrado', 'if cerrada and ', 'if ', 'un tiempo agotado y la pasada no se puede cerrar'),
+], cortes, eq)
+for nombre, error in (('tiempo agotado', {'error_red': cb.REQ.ReadTimeout}), ('502', {'estado': 502})):
+    base = Base()
+    with cb.librerias(), contextlib.redirect_stdout(io.StringIO()) as _s:
+        import escaner2_ociostock_disponibilidad as _prog
+        cod, pid, _f = _prog.aplicar(base, Web(**error), URL, '4242', guarda=GuardaDeMentira())
+    eq('(CP) 🔴 el Escaneo PRO, con un corte (%s): igual que siempre (código 1, fallida, sin la línea del verde)' % nombre,
+       (cod, base.pasadas[pid]['estado'], _f, 'CORTE_DEL_PROVEEDOR' in _s.getvalue()), (1, 'fallida', None, False))
 
 print()
 if fallos:

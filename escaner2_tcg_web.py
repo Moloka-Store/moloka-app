@@ -11,6 +11,8 @@ listado filtrado (el POST de solo consulta del filtro de la web, 111 tarjetas po
    o una respuesta que no es lo que se pidio → `Bloqueo`, y quien llama deja de pedir nada a la web. Nunca se reintenta.
 🆕 (Encargo T4, 14-oct-2026) El listado de UNA MARCA (Funko): el mismo POST con la casilla de marca del filtro, y
    `total_listado`, lo que la web dice tener (para saber si se ha leido entero).
+🆕 (29-dic-2026) Un fallo de red o un 5xx que NO sea 503 lleva ademas la marca de corte del servidor (escaner2_corte.py): para
+   igual, pero la pasada horaria no sale en rojo por el. El 503 no la lleva: aqui es una señal de bloqueo, con el 403 y el 429.
 🔴 REPO PUBLICO: este modulo NO imprime. Los textos de `Bloqueo` los escribe el (codigos y que se pedia), nunca una URL
    con datos, la respuesta, el usuario o la clave. Una sola cosa sale de una respuesta: el titulo de la pagina publica
    que aparece en vez del login, antes de que haya sesion (`_que_pagina`).
@@ -18,6 +20,8 @@ listado filtrado (el POST de solo consulta del filtro de la web, 111 tarjetas po
 import random
 import time
 from urllib.parse import urlencode
+
+import escaner2_corte as corte
 
 BASE = 'https://tcgfactory.com'
 LOGIN_URLS = (f'{BASE}/es/iniciar-sesion', f'{BASE}/es/mi-cuenta')
@@ -73,7 +77,7 @@ class Web:
         try:
             r = (self.s.post if metodo == 'POST' else self.s.get)(url, **kw)
         except Exception as ex:  # noqa: BLE001 - un fallo de red tambien para; su texto puede llevar la URL
-            raise Bloqueo(f'{que}: fallo de red ({type(ex).__name__})') from None
+            raise corte.marcar(Bloqueo(f'{que}: fallo de red ({type(ex).__name__})'), corte.de_red(ex)) from None
         self.peticiones += 1
         codigo = getattr(r, 'status_code', 0)
         if codigo in (403, 429, 503):
@@ -90,10 +94,11 @@ class Web:
         form, accion = None, None
         # Lo que contesto cada pagina de login, para el motivo si no sale el formulario: el codigo y, si es un 200 sin
         # casilla de contrasena, su tamano y que pagina es (`_que_pagina`: titulo, formularios y servidor; nunca el cuerpo).
-        vistos = []
+        vistos, codigos = [], []
         for url in LOGIN_URLS:
             r = self._pedir('login (página)', 'GET', url, timeout=ESPERA_S)
             nombre = url.rsplit('/', 1)[-1]
+            codigos.append(r.status_code)
             if r.status_code != 200:
                 vistos.append(f'{nombre}: HTTP {r.status_code}')
                 continue
@@ -112,7 +117,7 @@ class Web:
             # Pared solo si TODAS contestaron 200 sin casilla; un error HTTP (la web caida) sigue siendo un Bloqueo.
             if vistos and all(' HTTP 200 sin casilla' in v for v in vistos):
                 raise Pared(motivo)
-            raise Bloqueo(motivo)
+            raise corte.marcar(Bloqueo(motivo), all(corte.http(c) for c in codigos))
         if accion.startswith('/'):
             accion = BASE + accion
         datos = {i.attrs['name']: i.attrs.get('value', '') for i in form.buscar('input') if i.attrs.get('name')}
@@ -121,14 +126,16 @@ class Web:
         if not _con_sesion(r.text):
             r = self._pedir('login (comprobación)', 'GET', f'{BASE}/es/mi-cuenta', timeout=ESPERA_S)
             if not _con_sesion(r.text):
-                raise Bloqueo('login: la web no da la sesión por abierta (¿credenciales o captcha?)')
+                raise corte.marcar(Bloqueo('login: la web no da la sesión por abierta (¿credenciales o captcha?)'),
+                                   corte.http(r.status_code))
 
     def excel(self):
         """Los bytes del catalogo (.xlsx). Bloqueo si no llega un .xlsx."""
         r = self._pedir('Excel', 'GET', EXCEL_URL, timeout=ESPERA_EXCEL_S)
         contenido = r.content or b''
         if r.status_code != 200 or contenido[:2] != b'PK':
-            raise Bloqueo(f'Excel: no llega un .xlsx (HTTP {r.status_code}, {len(contenido)} bytes)')
+            raise corte.marcar(Bloqueo(f'Excel: no llega un .xlsx (HTTP {r.status_code}, {len(contenido)} bytes)'),
+                               corte.http(r.status_code))
         return contenido
 
     def ficha(self, url):
@@ -139,7 +146,7 @@ class Web:
         if r.status_code == 404:
             return None
         if r.status_code != 200:
-            raise Bloqueo(f'ficha: la web responde HTTP {r.status_code}')
+            raise corte.marcar(Bloqueo(f'ficha: la web responde HTTP {r.status_code}'), corte.http(r.status_code))
         return r.text
 
     def listado(self, categoria, marca=None):
@@ -150,7 +157,7 @@ class Web:
         url_cat = f'{BASE}/es/{categoria}'
         r = self._pedir('listado (categoría)', 'GET', url_cat, timeout=ESPERA_S)
         if r.status_code != 200:
-            raise Bloqueo(f'listado: la categoría responde HTTP {r.status_code}')
+            raise corte.marcar(Bloqueo(f'listado: la categoría responde HTTP {r.status_code}'), corte.http(r.status_code))
         ocultos, campo, valores = formulario_filtro(r.text)
         con_marca = [('m[]', valor_de_marca(r.text, marca))] if marca else []
         self.total_listado = None
@@ -164,7 +171,7 @@ class Web:
                      'trigger': 'af_page' if pagina > 1 else disparo}
             rr = self._pedir('listado (página)', 'POST', FILTRO_URL, data=datos, headers=_XHR, timeout=90)
             if rr.status_code != 200:
-                raise Bloqueo(f'listado: una página responde HTTP {rr.status_code}')
+                raise corte.marcar(Bloqueo(f'listado: una página responde HTTP {rr.status_code}'), corte.http(rr.status_code))
             try:
                 j = rr.json()
             except Exception:  # noqa: BLE001

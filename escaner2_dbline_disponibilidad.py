@@ -36,6 +36,12 @@ QUE HACE, EN ORDEN:
      final; el vigia de las marcas (algo que se parece a Funko o a Pyramid sin serlo), tambien ROJO. Con el interruptor
      apagado (nov_parametros.valorar de DBLINE), cero llamadas a Keepa.
 
+🆕 UN CORTE DEL SERVIDOR DE DBLINE NO SALE EN ROJO (29-dic-2026; que cuenta como corte, en escaner2_corte.py): si la
+   descarga agota el tiempo, se corta (tambien el error 92 de curl) o responde 5xx, la pasada queda 'fallida' con su motivo,
+   como siempre, y el run sale en VERDE (CORTE_DEL_PROVEEDOR); si se repite, avisa el vigilante (centinela_escaner.py). Todo
+   lo demas (login rechazado, certificado, fichero que no se entiende, la base…), en ROJO a la primera, y con la `guarda` del
+   Escaneo PRO nada cambia.
+
 🔴 REPO PUBLICO: SOLO estados y recuentos. NUNCA la respuesta de DBLine, una URL, cabeceras, precios, nombres,
    codigos o EAN, ni el texto de un error (al registro, solo su tipo; el detalle, limpio, a `disp_pasada.motivo`). Lo
    comprueba test_escaner2_dbline_disponibilidad.py ejecutando el programa con una descarga y una base de mentira.
@@ -58,6 +64,8 @@ import re
 import sys
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
+
+import escaner2_corte as corte
 
 PROVEEDOR = 'DBLINE'
 LOTE = 500
@@ -112,6 +120,16 @@ def bajar():
     import descargar_dbline
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         return descargar_dbline.descargar_catalogo_dbline(verificar=descargar_dbline.CADENA_DBLINE)
+
+
+def corte_por_codigos(ex):
+    """True si lo bajado no era un .xlsx porque el servidor de DBLine respondio 5xx: en el login, o en la ultima respuesta (la
+    que tenia que traer el fichero) con un login sin señal de rechazo. Con un 4xx por medio, no: puede ser la clave.
+    `ex.codigos` lo pone descargar_dbline.py; un error sin el, no es un corte."""
+    c = getattr(ex, 'codigos', None)
+    if not c or any(400 <= x < 500 for x in (c['home'], c['login'], c['fichero'])):
+        return False
+    return corte.http(c['login']) or (not c['login_ko'] and corte.http(c['fichero']))
 
 
 def cambios_de_la_pasada(sb, pid):
@@ -186,7 +204,11 @@ def aplicar(sb, run_id, hoy, guarda=None):
         ult = (sb.table('disp_pasada').select('id, huella_contenido').eq('proveedor', PROVEEDOR).eq('estado', 'aplicada')
                  .order('creada_en', desc=True).limit(1).execute().data or [{}])
 
-        contenido = bajar()
+        try:
+            with corte.llamada_al_proveedor():
+                contenido = bajar()
+        except RuntimeError as ex:
+            raise corte.marcar(ex, corte_por_codigos(ex))
         md5, n_bytes = db.huella_fichero(contenido)
         sb.table('disp_pasada').update({'fichero_md5': md5, 'fichero_bytes': n_bytes}).eq('id', pid).execute()
         print(f">>> Fichero bajado: {n_bytes} bytes.", flush=True)
@@ -240,12 +262,16 @@ def aplicar(sb, run_id, hoy, guarda=None):
     except Exception as ex:
         # 🔴 REPO PÚBLICO: el texto de un error puede llevar una URL, la respuesta de DBLine o una fila de la base.
         motivo_log = f'error inesperado ({type(ex).__name__}); el detalle queda en disp_pasada.motivo'
+        cerrada = False
         try:
             _cerrar(sb, pid, 'fallida', limpio(f'{type(ex).__name__}: {ex}',
                                                (os.environ.get('DBLINE_USER'), os.environ.get('DBLINE_PASS'))), rec)
+            cerrada = True
         except Exception as ex2:
             motivo_log += f'; tampoco se ha podido cerrar la pasada ({type(ex2).__name__})'
         print(f"DBLINE_NO_APLICADA: pasada {pid} fallida: {motivo_log}", flush=True)
+        if cerrada and corte.es(ex) and not guarda:
+            return corte.sin_rojo('DBLine', pid), pid, None
         return 1, pid, None
 
     fila = sb.table('disp_pasada').select('*').eq('id', pid).execute().data[0]
