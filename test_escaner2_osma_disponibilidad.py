@@ -49,6 +49,8 @@ from datetime import datetime, timedelta, timezone
 import openpyxl
 import yaml
 
+import escaner2_corte_banco as cb
+
 RAIZ = os.path.dirname(os.path.abspath(__file__))
 PROGRAMA = os.path.join(RAIZ, 'escaner2_osma_disponibilidad.py')
 WORKFLOW = os.path.join(RAIZ, '.github', 'workflows', 'escaner2-osma-disponibilidad.yml')
